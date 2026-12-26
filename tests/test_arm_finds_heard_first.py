@@ -21,6 +21,7 @@ count as a waiter here: exit 2, not the stub's 99."""
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -37,10 +38,17 @@ RC = plugin_copy.STUB_RC
 def fence(tmp_path):
     home = tmp_path / "home"; home.mkdir()
     base = {k: v for k, v in os.environ.items() if k not in plugin_copy.STRIP}
-    base.update(HOME=str(home), XDG_STATE_HOME=str(tmp_path / "state"))
+    tmp = tmp_path / "tmp"; tmp.mkdir()
+    base.update(HOME=str(home), XDG_STATE_HOME=str(tmp_path / "state"), TMPDIR=str(tmp))
+    # ears-arm runs `python3`. On macOS /usr/bin/python3 is the xcrun shim, which writes
+    # its cache in the user's own temp dir whatever TMPDIR says; the worker fence refuses
+    # that, and the shim says so on stderr, which these tests read line by line. So the
+    # python3 found first is this test's own interpreter: no heard-first is beside it.
+    py = tmp_path / "py"; py.mkdir()
+    (py / "python3").symlink_to(sys.executable)
 
     def run(argv, *front, **extra):
-        env = {**base, "PATH": os.pathsep.join([*map(str, front), "/usr/bin", "/bin"]),
+        env = {**base, "PATH": os.pathsep.join([*map(str, front), str(py), "/usr/bin", "/bin"]),
                **extra}
         return subprocess.run(list(map(str, argv)), capture_output=True, text=True,
                               env=env, timeout=30)
@@ -211,6 +219,7 @@ def test_probe_seat_is_unique_alphanumeric_and_keeps_its_prefix():
         assert re.fullmatch(r"[a-z0-9]+", seat), seat     # safe unescaped in the regex
 
 
+@pytest.mark.needs_host     # the real ps: the worker fence runs none
 def test_a_concurrent_waiter_on_another_probe_seat_is_not_counted(fence):
     """The hazard, live: a process in ps that looks like a heard-first waiter on
     ANOTHER probe seat (a concurrent run's stub) is counted host-wide for that seat,

@@ -200,6 +200,15 @@ def test_render_writes_the_wav_and_plays_nothing(tmp_path, tone):
         assert (w.getnframes(), w.getframerate()) == (7200, 24000)
 
 
+def test_render_strips_a_cue_and_keeps_stars_that_hug_no_word(tmp_path, tone, monkeypatch):
+    seen = []
+    real = Tone.stream
+    monkeypatch.setattr(Tone, "stream", lambda self, text, *a: seen.append(text) or real(self, text, *a))
+    audio.render("ivy", "and the *line* lands", tmp_path / "a.wav")
+    audio.render("ivy", "2 * 3 * 4", tmp_path / "b.wav")
+    assert seen == ["and the line lands", "2 * 3 * 4"]
+
+
 def test_render_if_missing_makes_it_once(tmp_path, tone, monkeypatch):
     out = tmp_path / "s.wav"
     assert audio.render("ivy", "hi", out, if_missing=True)["made"]

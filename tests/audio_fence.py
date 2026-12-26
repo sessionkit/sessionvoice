@@ -9,7 +9,9 @@ The fence (loaded for every test by ``tests/conftest.py``; ``-p tests.audio_fenc
 loads it alone):
 
 - **In the pytest process**, ``fixtures/audio_fence/_audio_fence.py`` sits first on
-  ``sys.meta_path`` and refuses the real ``sounddevice``, installed or not. That covers
+  ``sys.meta_path`` (in an xdist worker, second: pytest's assert rewriter goes ahead of
+  it, and that finds only test modules) and refuses the real ``sounddevice``, installed
+  or not. That covers
   ``mouth.output._sd``, ``ears.listen.sources._sd``, ``ears.heard`` and any bare
   ``import sounddevice``. A test's own fake still wins: a monkeypatched ``_sd``
   never imports, and a fake module (``fixtures/fake_sd``, a stub in tmp) is allowed.

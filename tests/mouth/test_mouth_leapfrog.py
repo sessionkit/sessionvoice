@@ -28,12 +28,12 @@ import json
 import os
 import socket
 import struct
-import tempfile
 import threading
 import time
 from datetime import datetime
 
 import pytest
+from tests._shorttmp import short_tmp
 
 import mouth
 from ears import heard
@@ -296,7 +296,7 @@ class SlowBot:
     is still opening (inside ``open_output``, where no poll runs)."""
 
     def __init__(self, on_header, stall: float, call: int = 5531) -> None:
-        self.dir = tempfile.mkdtemp(prefix="lf-", dir="/tmp")    # AF_UNIX paths are short
+        self.dir = short_tmp("lf-")    # AF_UNIX paths are short
         self.path = os.path.join(self.dir, "call-mouth.sock")
         self.call, self.stall, self.on_header = call, stall, on_header
         self.t_header: list = []

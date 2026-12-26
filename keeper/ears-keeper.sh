@@ -20,6 +20,8 @@
 #            In this mode ears.json (beside this script) is read every loop:
 #              listen: false -> stop EVERY ear, start none, until true (read
 #                in pinned-DEVICE mode too; the listen region says what stops)
+#              room: false -> stop the room capture, start none, until true (in
+#                pinned-DEVICE mode too); the ears of a call run as usual
 #              input: "default" follows the Mac; a name pins the ears to it
 #              room_on_call: true -> keep the room mic on during a call
 #                (default: OFF while any call is live - call_live, security)
@@ -41,9 +43,9 @@
 #   - any change to the input set -> a `device-change` event in the heard log
 #   - the target device appears or disappears -> an EOM mail to $EARS_NOTIFY,
 #     so the pager wakes the agent. EARS_NOTIFY unset: the operator, when
-#     `session operator` names one (read once, at start). Set but
-#     empty (EARS_NOTIFY=""): mail nobody, operator or not. Nobody to mail: the
-#     log says so
+#     `session operator` names one (read at start; a lookup that failed is asked
+#     again at the next notice). Set but empty (EARS_NOTIFY=""): mail nobody,
+#     operator or not. Nobody to mail: the log says so
 #   - the target is present for STABLE checks in a row and no capture is
 #     running -> it starts one (new STOP file), and mails that too
 # PINNED mode never stops a capture: one whose device leaves exits on its own
@@ -85,13 +87,20 @@ HEARD="$PY -m ears.heard"
 # means mail nobody: that is how a configured host opts out. UNSET: the operator's
 # address, asked of the one reader (ears.operator_config, which runs `session
 # operator`); it is empty unless an operator block is configured (privileged
-# non-empty), so AGENT_OPERATOR_ADDR alone mails nobody. Read once, here: a change
-# takes effect at the next keeper start.
+# non-empty), so AGENT_OPERATOR_ADDR alone mails nobody. An answer is kept: a change
+# takes effect at the next keeper start. A lookup that FAILED is no answer (one did, 102 s
+# after a boot, and four days of notices went to nobody): notify_why says what went wrong,
+# and mail_me asks again while it is not empty.
 # Nobody to mail: the keeper log still notes every event (mail_me).
+notify_ask() {
+  { read -r NOTIFY && read -r notify_why; } < <("$PY" -m ears.operator_config notify 2>/dev/null) \
+    || notify_why="the operator lookup did not run"
+}
+NOTIFY="${EARS_NOTIFY:-}"; notify_why=""
 if [ -z "${EARS_NOTIFY+set}" ]; then
-  EARS_NOTIFY="$("$PY" -m ears.operator_config address 2>/dev/null || true)"
+  notify_ask
+  [ -z "$notify_why" ] || echo "$(date +%H:%M:%S) nobody to mail yet: $notify_why; asked again at each notice"
 fi
-NOTIFY="${EARS_NOTIFY:-}"
 # Paths: settings in the voice settings folder, VOICE_SETTINGS (a copy of
 # ears.home.SETTINGS; tests/test_settings_dir.py holds it to the module),
 # logs in the voice log folder, asked of the ONE resolver (ears.home.log_dir, as `ears
@@ -175,12 +184,35 @@ inputs() {  # one input device name per line, sorted
 default_input() {
   if watching; then head -1 "$WATCH_STATE"; else SwitchAudioSource -c -t input 2>/dev/null; fi
 }
-conf() {  # "LISTEN INPUT" from ears.json: "1 default" when absent or unreadable
-  python3 -c 'import json,sys
-try: d=json.load(open(sys.argv[1]))
+# ears.json is asked for every loop, and it changes a few times a day. The shell reads its text each
+# time (a builtin, no process) and python parses it only when the text is not the one parsed last: the
+# text itself, never the file's time, so no change is missed. The loop looks first (conf_look), and
+# conf, listen_on, room_wanted, stt_conf and room_on_call look too: one called alone is as right, and
+# in the loop they find the text already known.
+conf_text=""; conf_known=0; conf_listen=1; conf_input=default; conf_room=0; conf_stt="  final"; conf_mic=1
+conf_look() {  # conf_listen, conf_input, conf_room (room_on_call), conf_stt and conf_mic (room) from
+  # ears.json: 1, default, 0, "  final" and 1 when it is absent or unreadable. A python that gives no
+  # answer changes nothing, and is asked again at the next look
+  local text="" out
+  { IFS= read -r -d '' text <"${CONF:-${EARS_CONF:-${VOICE_SETTINGS:-}/ears.json}}"; } 2>/dev/null
+  [ "$conf_known" = 1 ] && [ "$text" = "$conf_text" ] && return 0
+  out="$(python3 -c 'import json,sys
+try: d=json.loads(sys.stdin.buffer.read())
 except Exception: d={}
-print(0 if d.get("listen") is False else 1, (d.get("input") or "default").strip() or "default")' "$CONF"
+d=d if isinstance(d,dict) else {}
+line=lambda v: " ".join(str(v or "").split("\n")).strip()
+s=d.get("final") or d.get("stt") or {}
+s=s if isinstance(s,dict) else {}
+p=d.get("partials")
+print(0 if d.get("listen") is False else 1)
+print(line(d.get("input")) or "default")
+print(1 if d.get("room_on_call") is True else 0)
+print(line(s.get("url")), line(s.get("model")), p if p in ("final","nemotron") else "final")
+print(0 if d.get("room") is False else 1)' <<<"$text")" && [ -n "$out" ] || return 0
+  { IFS= read -r conf_listen; IFS= read -r conf_input; IFS= read -r conf_room; IFS= read -r conf_stt; IFS= read -r conf_mic; } <<<"$out"
+  conf_text="$text"; conf_known=1
 }
+conf() { conf_look; echo "$conf_listen $conf_input"; }   # "LISTEN INPUT"
 # --- decisions: pure, args in and a name out (tests/test_keeper_fallback.py runs them alone) ---
 # Once the AirPods left and macOS made BlackHole 16ch
 # the default input - a device call-tap had chosen by name the night before
@@ -237,7 +269,7 @@ pick_output() {  # $1 = ears.json input, $2 = macOS default output, $3 = every o
 # --- end decisions ---
 target() {  # the device the ears should be on right now
   if [ "$FOLLOW" = 1 ]; then
-    local want; want="$(conf | cut -d' ' -f2-)"
+    conf_look; local want="$conf_input"
     if [ "$want" = default ]; then pick_input default "$(default_input)" "$builtin_mic"; else echo "$want"; fi
   else echo "$DEVICE"; fi
 }
@@ -296,7 +328,7 @@ for x in i:
 check_output() {  # FOLLOW only: move the Mac's default output off a cable or a dead multi-output
   [ "$FOLLOW" = 1 ] && [ "$OUT_FALLBACK" = 1 ] || return 0
   local want cur all to st src   # st is local: the main loop's st is stt_conf's
-  want="$(conf | cut -d' ' -f2-)"
+  conf_look; want="$conf_input"
   if st="$(audio_outputs)"; then
     src=file; cur="$(head -1 <<<"$st")"; all="$(tail -n +2 <<<"$st")"
   else
@@ -319,22 +351,14 @@ check_output() {  # FOLLOW only: move the Mac's default output off a cable or a 
     mail_me "ears: speaker -> $to at $(date +%H:%M) EOM"
   else note "output switch to '$to' FAILED"; fi
 }
-stt_conf() {  # "URL MODEL PARTIALS" from ears.json's final (old name stt) and partials, blanks when absent
-  python3 -c 'import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: d={}
-d=d if isinstance(d,dict) else {}
-s=d.get("final") or d.get("stt") or {}
-s=s if isinstance(s,dict) else {}
-p=d.get("partials")
-print(str(s.get("url") or "").strip(), str(s.get("model") or "").strip(), p if p in ("final","nemotron") else "final")' "$CONF"
-}
+stt_conf() { conf_look; echo "$conf_stt"; }   # "URL MODEL PARTIALS" from ears.json's final (old name stt) and partials, blanks when absent
 listen_on() {  # 1 unless ears.json says listen: false, in FOLLOW and pinned-DEVICE mode alike
-  conf | cut -d' ' -f1
+  conf_look; echo "$conf_listen"
 }
 note() { echo "$(date +%H:%M:%S) $*"; }
 mail_me() {  # $1 = subject; nobody to mail (EARS_NOTIFY empty, or unset and no operator): the log line is the record
-  if [ -z "$NOTIFY" ]; then note "not mailed (EARS_NOTIFY empty, or unset and no operator configured): $1"; return 0; fi
+  if [ -z "$NOTIFY" ] && [ -n "${notify_why:-}" ]; then notify_ask; fi
+  if [ -z "$NOTIFY" ]; then note "not mailed (${notify_why:-EARS_NOTIFY empty, or unset and no operator configured}): $1"; return 0; fi
   # sessionmail's `message`: PATH, then where uv installs it, as ears.message_bin
   # (tests/test_message_bin.py holds the two). A launchd PATH holds neither.
   local m k
@@ -356,7 +380,36 @@ mail_me() {  # $1 = subject; nobody to mail (EARS_NOTIFY empty, or unset and no 
   [ "$rc" = 0 ] || note "mail FAILED (ears-mail.py keeper-send exit $rc): $1"
   return 0
 }
-CAPTURE_PAT="${EARS_CAPTURE_PAT:-(ears|voice_mode)\.listen capture}"   # EARS_CAPTURE_PAT: tests only
+CAPTURE_PAT="${EARS_CAPTURE_PAT:-}"   # tests only
+re_lit() {  # $1 as an ERE that matches only itself
+  local i c out=""
+  for (( i = 0; i < ${#1}; i++ )); do
+    c="${1:i:1}"
+    case "$c" in '['|']'|'\'|'.'|'*'|'^'|'$'|'+'|'?'|'('|')'|'{'|'}'|'|') c="\\$c" ;; esac
+    out="$out$c"
+  done
+  echo "$out"
+}
+# A capture is a python, first in its argv, that runs the module. Anything else only quotes the words: a
+# shell with them in its script (an agent's tool call) once read as a live call, and could as well have
+# read as the room's capture, which the keeper stops by signal. A path with a space in it is known when
+# it is our own python's.
+[ -n "$CAPTURE_PAT" ] || CAPTURE_PAT="^([^ ]*[Pp]ython[0-9.]*|$(re_lit "${PY:-python}")) -m (ears|voice_mode)\.listen capture( |$)"
+# One process list a loop. The loop takes it at its top (procs_look) and every question below is
+# answered from it: each used to run its own `pgrep -f`, five a second, and on a Mac each pgrep has
+# sysmond list every process. Whatever starts or stops an ear says procs_kept=0 first, and from
+# then until the next loop each question takes a list of its own: a wait for a capture to go, or the
+# look after a start, never reads the list from before it. Outside the loop no list is kept at all.
+procs=""; procs_kept=0
+procs_list() {  # the captures and the call-ears running now, one "PID ARGV" line each. Our own
+  # user's processes: the ears are ours. awk has the patterns from its environment, so that its
+  # own argv does not match them
+  ps xww -o pid=,args= 2>/dev/null \
+    | LC_ALL=C P="$CAPTURE_PAT" Q="${CALL_EARS_PAT:-}" awk '{ a = $0; sub(/^ *[0-9]+ +/, "", a) }
+        a ~ ENVIRON["P"] || (ENVIRON["Q"] != "" && a ~ ENVIRON["Q"])'
+}
+procs_look() { procs="$(procs_list)"; procs_kept=1; }   # call it from the loop itself, never inside $(...)
+procs_now() { [ "$procs_kept" = 1 ] || procs="$(procs_list)"; }   # $procs: the loop's list, or one taken now
 capture_pid() {  # the ROOM's capture: one a keeper started, known by the stop file only a
   # keeper mints (start_capture: $RUN/STOP-capture-keeper-HHMMSS). Every other capture is
   # someone else's and is left alone:
@@ -367,33 +420,35 @@ capture_pid() {  # the ROOM's capture: one a keeper started, known by the stop f
   #   off the default input, took it for the room's, and stopped it within a second.
   # A room capture started by hand, without a keeper's stop file, is not adopted either;
   # the startup note names it (foreign_captures) so a duplicate is visible.
-  local p args
-  for p in $(pgrep -f "$CAPTURE_PAT"); do
-    args="$(ps -ww -o args= -p "$p" 2>/dev/null)" || continue
+  room_look && echo "$room_p"
+  return 0
+}
+room_look() {  # room_p and room_args: the pid and the argv of the room's capture; 1 when none runs
+  local p args; procs_now
+  while read -r p args; do
+    [[ "$args" =~ $CAPTURE_PAT ]] || continue
     case "$args" in *"--source call"*) continue ;; esac
-    case "$args" in *"/STOP-capture-keeper-"*) echo "$p"; return 0 ;; esac
-  done
+    case "$args" in *"/STOP-capture-keeper-"*) room_p="$p"; room_args="$args"; return 0 ;; esac
+  done <<<"$procs"
+  room_p=""; room_args=""; return 1
 }
 foreign_captures() {  # captures that are not the room's, one "pid: argv" line each
-  local p room; room="$(capture_pid)"
-  for p in $(pgrep -f "$CAPTURE_PAT"); do
+  local p args room; procs_now; room="$(capture_pid)"
+  while read -r p args; do
+    [[ "$args" =~ $CAPTURE_PAT ]] || continue
     [ "$p" = "$room" ] && continue
-    echo "$p: $(ps -ww -o args= -p "$p" 2>/dev/null | cut -c1-160)"
-  done
+    echo "$p: ${args:0:160}"
+  done <<<"$procs"
 }
-capture_running() { [ -n "$(capture_pid)" ]; }
+capture_running() { room_look; }
 capture_arg() {  # $1 = --device | --stop-file, read from the running capture's argv.
   # Splits argv on spaces, so "MacBook Pro Microphone" reads back as "MacBook":
   # enough for the substring test below, which is all it is used for.
-  local p; p="$(capture_pid)"; [ -n "$p" ] || return 0
-  ps -ww -o args= -p "$p" | tr ' ' '\n' | grep -A1 -x -- "$1" | tail -1
+  room_look || return 0
+  local rest=" $room_args " flag=" $1 "
+  case "$rest" in *"$flag"*) rest="${rest##*$flag}"; echo "${rest%% *}" ;; esac
 }
-room_on_call() {  # 1 when ears.json says room_on_call: true - the room mic stays on during a call
-  python3 -c 'import json,sys
-try: d=json.load(open(sys.argv[1]))
-except Exception: d={}
-print(1 if isinstance(d,dict) and d.get("room_on_call") is True else 0)' "${CONF:-${EARS_CONF:-${VOICE_SETTINGS:-}/ears.json}}"
-}
+room_on_call() { conf_look; echo "$conf_room"; }   # 1 when ears.json says room_on_call: true - the room mic stays on during a call
 call_live() {  # the live calls the ears hear, "call:N[,call:M]"; "" when none, or room_on_call
   # SECURITY: when the user leaves the computer, somebody else at the computer must not
   # be able to do prompt injection. While the user is on a call,
@@ -405,25 +460,41 @@ call_live() {  # the live calls the ears hear, "call:N[,call:M]"; "" when none, 
   # not enough: on one call the ear leg sent no audio, each capture
   # died after 10 s, and in every 2 s gap before the retry the room mic came back on.
   [ "$(room_on_call)" = 1 ] && return 0
-  local p args out=""
-  for p in $(pgrep -f "$CAPTURE_PAT"); do
-    args="$(ps -ww -o args= -p "$p" 2>/dev/null)" || continue
+  calls_now
+}
+calls_now() {  # the live calls, whatever room_on_call says
+  local p args out="" pub re='.*--source (call:[0-9]+)'
+  procs_now
+  while read -r p args; do
+    [[ "$args" =~ $CAPTURE_PAT ]] || continue
     case "$args" in
-      *"--source call:"*) out="$out${out:+,}$(sed -E 's/.*--source (call:[0-9]+).*/\1/' <<<"$args")" ;;
+      *"--source call:"*)   # one with no number is a call too: whatever it is, the room stays off
+        if [[ "$args" =~ $re ]]; then out="$out${out:+,}${BASH_REMATCH[1]}"; else out="$out${out:+,}call:?"; fi ;;
     esac
-  done
+  done <<<"$procs"
   # one sorted list, so the same calls never read as a change
-  { tr ',' '\n' <<<"$out"; tr ',' '\n' <<<"$(calls_published)"; } | grep . | sort -u | paste -sd, -
+  pub="$(calls_published)"
+  # the usual loops: no call, or one, which its capture and call-ears' file both name
+  if [ "$out" = "$pub" ] && [[ "$out" != *,* ]]; then [ -z "$out" ] || echo "$out"; return 0; fi
+  { tr ',' '\n' <<<"$out"; tr ',' '\n' <<<"$pub"; } | grep . | sort -u | paste -sd, -
 }
 calls_published() {  # call-ears' probe, "call:N[,call:M]" from $CALL_EARS_DIR/live; "" when the
-  # file is absent or older than EARS_CALLS_LIVE_AGE seconds (call-ears is down: captures decide)
-  local f m
+  # file is absent, or older than EARS_CALLS_LIVE_AGE seconds and not our running call-ears' word
+  # (call-ears is down: captures decide)
+  local f m age
   f="${CALL_EARS_DIR:-$("$PY" -m ears.home state-dir call-ears)}" && [ -n "$f" ] || return 0
-  f="$f/live"
+  f="$f/live"; [ -s "$f" ] || return 0   # absent, or empty: no call
   # macOS stat by path: Homebrew's GNU stat can come first on PATH, and reads -f as --file-system
   m="$(/usr/bin/stat -f %m "$f" 2>/dev/null || stat -c %Y "$f" 2>/dev/null)" || return 0
-  [ $(( $(date +%s) - m )) -le "${EARS_CALLS_LIVE_AGE:-5}" ] || return 0
+  age=$(( $(date +%s) - m ))
+  [ "$age" -le "${EARS_CALLS_LIVE_AGE:-5}" ] || calls_ours "$m" "$age" || return 0
   tr -d ' \n' <"$f"
+}
+calls_ours() {  # $1: when the file was written, $2: its age. 0: by our call-ears, which runs and is only
+  # slow: it waits 1 s on each bot that gives no answer, and there can be ten. A file from before its
+  # start is the last one's word, and that call may be long over. Past a minute it is not slow: it can't
+  # write (a full disk), or hangs, and the captures decide
+  [ "$2" -le 60 ] && [ -n "$calls_pid" ] && [ "$1" -ge "$calls_since" ] && kill -0 "$calls_pid" 2>/dev/null
 }
 # --- calls: the call ears, this keeper's child (tests/test_keeper_calls.py runs these alone) ---
 CALLS="${EARS_CALLS:-1}"
@@ -434,15 +505,17 @@ CALL_EARS="${EARS_CALL_EARS:-$(cd "$(dirname "$0")" && pwd)/call-ears}"
 CALL_EARS_DIR="${CALL_EARS_DIR:-$("$PY" -m ears.home state-dir call-ears)}" && [ -n "$CALL_EARS_DIR" ] || { echo "ears-keeper: $PY -m ears.home state-dir call-ears named no call ears folder - upgrade the package and the plugin together, or set CALL_EARS_DIR" >&2; exit 2; }
 export CALL_EARS_DIR
 # A call-ears is a python running a file named call-ears: the old launch agent's, ~/.<agent>/tools'
-# or ours. Not a capture's `--session call-ears-N`, not `less keeper/call-ears`.
-CALL_EARS_PAT="${EARS_CALL_EARS_PAT:-[Pp]ython[0-9.]* [^ ]*/call-ears( |$)}"
+# or ours. Not a capture's `--session call-ears-N`, not `less keeper/call-ears`, not a shell that
+# quotes the line.
+CALL_EARS_PAT="${EARS_CALL_EARS_PAT:-^[^ ]*[Pp]ython[0-9.]* [^ ]*/call-ears( |$)}"
 calls_pid=""; calls_wait=2; calls_next=0; calls_since=0; calls_other=""
 other_call_ears() {  # call-ears this keeper did not start, one "pid: argv" line each
-  local p
-  for p in $(pgrep -f "$CALL_EARS_PAT"); do
+  local p args; procs_now
+  while read -r p args; do
+    [[ "$args" =~ $CALL_EARS_PAT ]] || continue
     [ "$p" = "$calls_pid" ] && continue
-    echo "$p: $(ps -ww -o args= -p "$p" 2>/dev/null | cut -c1-160)"
-  done
+    echo "$p: ${args:0:160}"
+  done <<<"$procs"
 }
 calls_next_wait() {  # $1 = seconds the last run lasted, $2 = the last wait -> the next wait
   if [ "$1" -ge 60 ]; then echo 2; else local w=$(( $2 * 2 )); echo $(( w > 300 ? 300 : w )); fi
@@ -467,11 +540,13 @@ calls_up() {  # keep one call-ears running, ours; call from the loop itself, nev
   fi
   [ -n "$calls_other" ] && note "call ears: the other job's are gone; starting ours"
   calls_other=""
+  procs_kept=0
   "$PY" "$CALL_EARS" >>"$LOGDIR/ears-keeper-calls.log" 2>&1 </dev/null &
   calls_pid=$!; calls_since="$now"; echo "$calls_pid" >"$CALLS_PIDF"
   note "call ears: up, pid $calls_pid (log $LOGDIR/ears-keeper-calls.log)"
 }
 calls_down() {  # stop our call-ears; the call captures it started run on to their hang-up
+  procs_kept=0
   [ -n "$calls_pid" ] && kill "$calls_pid" 2>/dev/null
   rm -f "$CALLS_PIDF"; calls_pid=""
 }
@@ -756,6 +831,21 @@ heard_start() {  # at keeper start: mark the end of today's log, so lines from b
   spk_file="$HEARD_DIR/speakers_$(date +%Y-%m-%d).jsonl"
   spk_off="$(wc -c <"$spk_file" 2>/dev/null | tr -d ' ')"; spk_off="${spk_off:-0}"
 }
+HEARD_PILE=65536; heard_dull_at=""
+heard_dull() {  # $1 the heard log, $2 its offset, $3 its size, $4 $5 $6 the same of the speakers log
+  # -> 0 when python would print nothing we use from the new lines of either. On a call the log
+  # grows every second, and all of it is the call's: its vad rows, and its partials and turns, which
+  # only the room's count (stt_room); in the speakers log, rows with a `leg`. The words tested are
+  # python's own WANT. In doubt a line is not dull. The offsets stay where they are, so a line cut
+  # in half is seen whole the next time; over HEARD_PILE bytes unread, python reads them anyway
+  [ $(( $3 - $2 + $6 - $5 )) -le "$HEARD_PILE" ] || return 1
+  if [ "$3" -gt "$2" ]; then
+    tail -c "+$(( $2 + 1 ))" "$1" | LC_ALL=C awk '/recogniser-lag|heartbeat|listen-stopped/ ||
+      (/"partial"|"turn"/ && !/"source": *"call[:"]/) { f = 1; exit } END { exit f }' || return 1
+  fi
+  [ "$6" -gt "$5" ] || return 0
+  tail -c "+$(( $5 + 1 ))" "$4" | LC_ALL=C awk '!/"leg": *"[^"]/ { f = 1; exit } END { exit f }'
+}
 heard_watch() {  # read the lines the captures wrote since the last look; call it every loop
   local f s size ssize day out kind a b c d e g
   day="$(date +%Y-%m-%d)"; f="$HEARD_DIR/heard_$day.jsonl"; s="$HEARD_DIR/speakers_$day.jsonl"
@@ -766,6 +856,8 @@ heard_watch() {  # read the lines the captures wrote since the last look; call i
   [ "$size" -lt "$heard_off" ] && heard_off=0                                # cut short: read it again
   [ "$ssize" -lt "$spk_off" ] && spk_off=0
   [ "$size" -gt "$heard_off" ] || [ "$ssize" -gt "$spk_off" ] || return 0  # neither grew: no python
+  [ "$size $ssize" = "$heard_dull_at" ] && return 0                          # nor since we found it dull
+  if heard_dull "$f" "$heard_off" "$size" "$s" "$spk_off" "$ssize"; then heard_dull_at="$size $ssize"; return 0; fi
   out="$(heard_events "$f" "$heard_off" "$s" "$spk_off")" || return 0
   heard_off="$(head -1 <<<"$out")"
   while IFS=$'\t' read -r kind a b c d e g; do
@@ -870,8 +962,15 @@ restart_reset() {  # $1 = the new input. The backoff is for a loop on the SAME b
 # The keeper mailed `mic ->` and `capture restarted`, and the ears were deaf. Now:
 # - The built-in is found by transport (builtin_pick, decisions region), again whenever the
 #   inputs change (builtin_refresh), and the lid is probed only while it is the target, at most
-#   every EARS_LID_EVERY s (5): `ioreg -r -k AppleClamshellState -d 1`, or EARS_LID_PROBE, a
-#   command whose first line is the state (tests). `unknown` (a desktop) counts as open.
+#   every EARS_LID_EVERY s (5): `/usr/sbin/ioreg -r -k AppleClamshellState -d 1`, or
+#   EARS_LID_PROBE, a command whose first line is the state (tests). `unknown` (ioreg ran and
+#   found no clamshell: a desktop) counts as open.
+# - ioreg by its FULL path: the keeper's launchd PATH has no /usr/sbin, so a bare
+#   `ioreg` was not found, its error went to /dev/null, the empty answer read as a desktop, and
+#   for 41 days the lid was never seen shut. A probe that cannot run is `failed`, never
+#   `unknown`: the log says "lid probe failed" with the reason, once each time it starts
+#   failing. `failed` holds nothing (the lid is not known), so the zeros region still reports a
+#   deaf built-in mic. EARS_IOREG: tests only.
 # - Lid shut and the target the built-in: deaf_set room lid, ONE mail, `ears: DEAF, lid shut,
 #   built-in mic off, holding at HH:MM`. The keeper starts nothing, stops a room capture on the built-in
 #   at once and one on the input the Mac left once the move holds STABLE loops; it HOLDS, and does not go looking for another input macOS did not make the default
@@ -884,21 +983,29 @@ restart_reset() {  # $1 = the new input. The backoff is for a loop on the SAME b
 # - A hold starts nothing, so it arms and advances no restart wait; a capture stopped for it says
 #   reason `stop`, which arms none either (stt region).
 LID_EVERY="${EARS_LID_EVERY:-5}"; [[ "$LID_EVERY" =~ ^[0-9]+$ ]] || LID_EVERY=5
+IOREG="${EARS_IOREG:-/usr/sbin/ioreg}"   # full path; EARS_IOREG: tests only
 lid_now=""; lid_next=0; lid_on=0; builtin_mic=""; builtin_for="-"
 builtin_refresh() {  # $1 = every input name: find the built-in mic again; call it when they change
   local b; b="$(audio_builtin_inputs)" || b=""
   builtin_mic="$(builtin_pick "$b" "$1")"; builtin_for="$1"
 }
 lid_builtin() { [ -n "$builtin_mic" ] && [ -n "${1:-}" ] && grep -qxiF -- "$builtin_mic" <<<"$1"; }   # $1 = an input
-lid_look() {  # sets lid_now to closed, open or unknown; probes at most every LID_EVERY s,
+lid_look() {  # sets lid_now to closed, open, unknown or failed; probes at most every LID_EVERY s,
   # unless $1 = fresh (a once-a-capture judgement that must not trust a cached state)
-  local now s; now="$(deaf_now)"
+  local now s out="" rc=0 probe="$IOREG"; now="$(deaf_now)"
   [ "${1:-}" != fresh ] && [ -n "$lid_now" ] && [ "$now" -lt "$lid_next" ] && return 0
-  if [ -n "${EARS_LID_PROBE:-}" ]; then s="$("$EARS_LID_PROBE" 2>/dev/null)"; s="${s%%$'\n'*}"
-  else s="$(ioreg -r -k AppleClamshellState -d 1 2>/dev/null \
-    | awk '/"AppleClamshellState"/ { st = ($0 ~ /= *Yes/) ? "closed" : "open" } END { print st }')"; fi
+  if [ -n "${EARS_LID_PROBE:-}" ]; then probe="$EARS_LID_PROBE"; s="$("$EARS_LID_PROBE" 2>/dev/null)"; s="${s%%$'\n'*}"
+  else
+    out="$("$IOREG" -r -k AppleClamshellState -d 1 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ]; then s=failed
+    else s="$(awk '/"AppleClamshellState"/ { st = ($0 ~ /= *Yes/) ? "closed" : "open" } END { print st }' <<<"$out")"; fi
+  fi
   s="${s//[[:space:]]/}"
-  case "$s" in closed|open) ;; *) s=unknown ;; esac   # unknown: a desktop, no clamshell; open
+  case "$s" in closed|open|failed) ;; *) s=unknown ;; esac   # unknown: a desktop, no clamshell; open
+  if [ "$s" = failed ] && [ "$lid_now" != failed ]; then   # loud, once per episode: the guard is off
+    out="${out%%$'\n'*}"
+    note "lid probe failed: $probe exit $rc${out:+: ${out:0:120}}; the lid guard is off until it runs"
+  fi
   [ "$s" = "$lid_now" ] || note "lid: ${lid_now:-?} -> $s"
   lid_now="$s"; lid_next=$(( now + LID_EVERY ))
 }
@@ -1117,6 +1224,7 @@ launch_capture() {  # $1 device, $2 stop file, $3 missed-reply flags ("" or two 
 # --- end launch ---
 start_capture() {  # $1 = device
   model_ready "$1" || return 1   # no model: held, said once (deaf_set), never a relaunch loop
+  procs_kept=0   # the look after the start is its own
   STOP="$RUN/STOP-capture-keeper-$(date +%H%M%S)"
   note "starting capture on $1, STOP=$STOP"
   local s; s="$(missed_reply_window)"
@@ -1153,6 +1261,7 @@ capture_gone() {  # $1 pid, $2 seconds -> 0 as soon as $1 is no longer the room 
   done
 }
 stop_capture() {  # stop the room capture; 0 once it is gone, 1 if it could not be stopped
+  procs_kept=0   # every look here is its own: the pid it signals, and the wait for it to go
   local pid stop; pid="$(capture_pid)"; [ -n "$pid" ] || return 0
   stop="$(capture_arg --stop-file)"
   if [ -z "$stop" ]; then note "running capture has no --stop-file; not stopping it"; return 1; fi
@@ -1186,6 +1295,7 @@ pid_arg() {  # $1 pid, $2 flag -> the word after the flag in its argv, or nothin
 stop_pid() {  # $1 pid, $2 what it is, $3 its stop file ("" for none): the stop file, then
   # SIGTERM, then SIGKILL, as stop_capture escalates. 0 once it has ended, 1 if it would not
   local pid="$1" what="$2" stop="${3:-}"
+  procs_kept=0
   pid_alive "$pid" || return 0
   if [ -n "$stop" ]; then
     note "stopping $what $pid via $stop"
@@ -1226,11 +1336,11 @@ stop_pid() {  # $1 pid, $2 what it is, $3 its stop file ("" for none): the stop 
 TAP_RUN="${EARS_CALL_TAP_RUN:-$("$PY" -m ears.home state-dir call-tap)}" && [ -n "$TAP_RUN" ] || { echo "ears-keeper: $PY -m ears.home state-dir call-tap named no call-tap folder - upgrade the package and the plugin together, or set EARS_CALL_TAP_RUN" >&2; exit 2; }
 off_other=""
 call_legs() {  # the running call-leg captures (`--source call:N`), one pid per line
-  local p args
-  for p in $(pgrep -f "$CAPTURE_PAT"); do
-    args="$(ps -ww -o args= -p "$p" 2>/dev/null)" || continue
+  local p args; procs_now
+  while read -r p args; do
+    [[ "$args" =~ $CAPTURE_PAT ]] || continue
     case "$args" in *"--source call:"*) echo "$p" ;; esac
-  done
+  done <<<"$procs"
 }
 calls_off() {  # stop our call-ears and wait until it has ended, so it restarts no leg stopped next
   local p="$calls_pid" o
@@ -1277,6 +1387,10 @@ ears_off() {  # listen:false: stop every ear and start none. Call-ears first, th
 ears_on() {  # listen:true: the ears that were stopped may start again
   tap_on
   calls_up
+}
+room_wanted() {  # 1 unless ears.json says room: false, in FOLLOW and pinned-DEVICE mode alike. It is
+  # the room capture's own switch: the loop stops that one and starts none; no call ear looks at it
+  conf_look; echo "$conf_mic"
 }
 # --- end listen ---
 # --- adopt: a keeper restart adopts only a capture that still beats (tests/test_keeper_adopt.py runs this alone) ---
@@ -1411,6 +1525,11 @@ if [ "$last_l" = 0 ]; then
 else
   ears_on
 fi
+last_r="$(room_wanted)"
+if [ "$last_l" = 1 ] && [ "$last_r" = 0 ]; then
+  note "room mic OFF by ears.json: starting no room capture until it is true; the ears of a call run"
+  if capture_running; then stop_capture; fi   # the last keeper's: stopped here, never adopted below
+fi
 prev="$(inputs)"; builtin_refresh "$prev"; seen=0; last_t="$(target)"; last_s="$(stt_conf)"; out_due=0; loops=0
 last_c=""   # so a call already live at start is announced, and the room stops at once
 note "ears-keeper: $([ $FOLLOW = 1 ] && echo "FOLLOWING the default input (now '$last_t')" || echo "device '$DEVICE'"), every ${INTERVAL}s, stable ${STABLE}; inputs: $(echo "$prev" | paste -sd, -)"
@@ -1428,6 +1547,8 @@ fi
 check_output
 while :; do
   sleep "$INTERVAL"
+  procs_look   # the loop's one process list (procs_look says who reads it)
+  conf_look    # and its one look at ears.json: here, so that what it parsed is kept
   watch_up
   l="$(listen_on)"   # first: while it is off, nothing below may start an ear (listen region)
   if [ "$l" != "$last_l" ]; then   # once per change, never once per loop
@@ -1436,6 +1557,15 @@ while :; do
     last_l="$l"; seen=0
   fi
   if [ "$l" = 0 ]; then ears_off; else ears_on; fi   # ears_on keeps call-ears up, as calls_up did here
+  if [ "$l" = 1 ]; then   # the room's own switch; with listening off there is nothing left for it to stop
+    r="$(room_wanted)"
+    if [ "$r" != "${last_r:-1}" ]; then
+      note "room: ${last_r:-1} -> $r (ears.json)"
+      mail_me "ears: room mic $([ "$r" = 1 ] && echo ON || echo OFF) by ears.json at $(date +%H:%M) EOM"
+      last_r="$r"; seen=0
+    fi
+    if [ "$r" = 0 ] && capture_running; then stop_capture; fi
+  fi
   beat_track "$(capture_pid)"
   heard_watch   # first, ahead of every skip below: a call leg's capture can fall behind while the room is off,
   beat_check    # and the room capture's heartbeat is judged whatever the loop does next
@@ -1457,6 +1587,7 @@ while :; do
     prev="$now"; out_due=$((STABLE > 0 ? STABLE : 1))   # >= 1, or EARS_STABLE=0 skips it
   fi
   [ "$l" = 0 ] && continue   # off: ears_off stopped every ear at the top of this loop; start none
+  [ "$r" = 0 ] && continue   # the room alone is off: stopped above. Before the call lines: a hang-up brings no mic back
   c="$(call_live)"        # a live call: the room is off until hang-up (call_live says why)
   if [ "$c" != "$last_c" ]; then
     if [ -n "$c" ]; then
@@ -1464,11 +1595,20 @@ while :; do
       $HEARD write event room-off --device "$c" --text "call live: the room mic is off until hang-up" >/dev/null \
         || note "heard write FAILED"
       mail_me "ears: room mic OFF while $c is live, $(date +%H:%M) EOM"
-    else
-      note "no call live ($last_c ended): room mic back"
-      $HEARD write event room-on --device "${t:-none}" --text "the call ended: the room mic is back" >/dev/null \
+    else   # the call ended, or room_on_call was switched on in it
+      on=""; [ "$(room_on_call)" = 1 ] && on="$(calls_now)"
+      if [ -n "$on" ]; then
+        note "room_on_call is on (ears.json) and $on goes on: room mic back"
+        why="room_on_call is on: the room mic is back, and the call goes on"
+        subj="ears: room mic back on in a live call (room_on_call), $(date +%H:%M) EOM"
+      else
+        note "no call live ($last_c ended): room mic back"
+        why="the call ended: the room mic is back"
+        subj="ears: room mic back on, the call ended, $(date +%H:%M) EOM"
+      fi
+      $HEARD write event room-on --device "${t:-none}" --text "$why" >/dev/null \
         || note "heard write FAILED"
-      mail_me "ears: room mic back on, the call ended, $(date +%H:%M) EOM"
+      mail_me "$subj"
     fi
     last_c="$c"; seen=0
   fi
@@ -1496,7 +1636,7 @@ while :; do
     restart_reset "$t"   # a new device: no backoff left over from the last one (stt region)
     last_t="$t"; seen=0
   fi
-  if [ -n "$t" ] && grep -qxiF -- "$t" <<<"$now"; then seen=$((seen + 1)); else seen=0; fi
+  if [ -n "$t" ] && { [[ $'\n'"$now"$'\n' == *$'\n'"$t"$'\n'* ]] || grep -qxiF -- "$t" <<<"$now"; }; then seen=$((seen + 1)); else seen=0; fi
   if [ "$lid_on" = 1 ]; then   # the lid is shut on the built-in: HOLD, start nothing (lid region)
     # A capture on the built-in stops at once. One still on the input the Mac left
     # stops once the move has held STABLE loops, as the FOLLOW swap would have stopped it: a
@@ -1510,7 +1650,7 @@ while :; do
   if capture_running; then
     # FOLLOW only: a capture on the wrong device is swapped for one on the default.
     cur="$(capture_arg --device)"
-    if [ "$FOLLOW" = 1 ] && [ -n "$cur" ] && ! grep -qiF -- "$cur" <<<"$t"; then
+    if [ "$FOLLOW" = 1 ] && [ -n "$cur" ] && [[ "$t" != *"$cur"* ]] && ! grep -qiF -- "$cur" <<<"$t"; then
       stop_capture && start_capture "$t"
     fi
   else

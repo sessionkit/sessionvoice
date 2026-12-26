@@ -417,6 +417,7 @@ def test_the_python_log_names_are_known():
     WRITERS = {"ears-mail.fire.jsonl", "ears-sounds.jsonl", "mouth-sounds.jsonl",
                "ears-view-push.log", "install.log", "player.log", "split.log",
                "{}.log", "ears-{}.log",   # services.spec's job logs, LOGS / f"..."
+               "ears-speech.log",         # the same file on Linux, speech_linux.log_path
                ".log"}   # an f-string's tail, which ast.walk also visits on its own
     KEPT = {
         "capture-{}.log": "keeper/call-ears: each call ear's log in $CALL_EARS_DIR (state), "
@@ -428,6 +429,8 @@ def test_the_python_log_names_are_known():
         "h1.jsonl": "keeper/test-*: a hand test's heard files", "h2.jsonl": "the same",
         "{}.jsonl": "ears.eval: an evaluation's output, in the OUT dir it is given",
         "smart_{}.jsonl": "talk: the smart-turn shadow log, off unless a dir is set",
+        **{n: "mouth record: a take's own log, in its take folder beside the tapes"
+           for n in ("mix.log", "mic.log", "twin.log", "watch.log", "untaped.jsonl")},
     }
     heard = re.compile(r"(heard|speakers)_|^/?heard_|^\*?\.jsonl$|^\.jsonl$|%s_%s\.jsonl")
     pat = re.compile(r"\.(log|jsonl)$")

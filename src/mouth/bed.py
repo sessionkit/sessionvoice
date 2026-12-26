@@ -20,7 +20,7 @@ calls :meth:`Beds.on_stop` before it unlinks, so a stop is never missed.
 
 Whether it dips is asked live, on every weigh:
 ``duckswitch.decide`` answers per-call --duck/--no-duck > the mouth duck
-override > the music_duck cascade (session > seat > agent > settings) >
+override > standing device values (mouth.json devices) > the music_duck cascade (session > seat > agent > settings) >
 built-in on. Off means no dip: the music plays on at its own level, lines mix
 over it, and the user's voice never cuts it. A ``mouth duck`` override set mid-song
 reaches the playing bed with no restart.
@@ -61,6 +61,7 @@ from . import output as _output
 from . import voices as _voices
 
 BED_JSON = "bed.json"
+CLOCK_S = 2.0         # bed.json's song clock is written again this often while it plays
 LOOKAHEAD_S = 2.0     # decoded audio held ahead of the device: bounded, unlike Synth
 POLL_S = 0.1          # how often a bed looks for a stop, a now line, a retract, the user's words
 KEY_TTL_S = 30.0      # how long a looked-up device key ("call", "default") is trusted
@@ -111,6 +112,32 @@ def _duck_level(duck: dict) -> int:
 def _restore_s(duck: dict) -> float:
     v = _voices._secs(duck.get("restore_s"))
     return _voices.BUILTIN_DUCK["music_duck_restore_s"] if v is None else v
+
+
+def _flow_warm(item: dict, d: Path) -> None:
+    try:
+        from . import flow as _flow
+
+        _flow.warm_for(item, d)
+    except Exception:  # noqa: BLE001 - no flow is today's line, never a stopped song
+        pass
+
+
+def _ticks_for(item: dict, rate: int, d: Path) -> tuple:
+    """``mouth play --ticks``: ``(ticks, None)``, the song's beat map laid over this bed
+    as it plays (:class:`mouth.beats.Ticks`), or ``(None, record)`` saying why not;
+    ``(None, None)`` when no ticks were asked. The song is the one flow reads: a bed
+    playing the instrumental or a stem names it in ``source_file``."""
+    mode = item.get("ticks")
+    if not mode:
+        return None, None
+    from . import beats as _beats
+
+    song = item.get("source_file") or item.get("file")
+    m = _beats.read(song, d) if isinstance(song, str) and song else None
+    if m is None:
+        return None, {"mode": mode, "count": 0, "why": "no beat map for this music (mouth beats FILE)"}
+    return _beats.Ticks(m, round(float(item.get("start") or 0.0), 3), rate, mode), None
 
 
 def is_file(item: dict) -> bool:
@@ -438,6 +465,9 @@ class Bed:
         self._next_look = 0.0
         self.ducker: Optional[Ducker] = None        # every bed's, once its first frame plays
         self.rec: Optional[dict] = None
+        self._out = None                            # its lane, once open: the song clock reads it
+        self._sr: Optional[int] = None
+        self._next_clock = 0.0                      # when bed.json's song clock is written again
         self.thread = threading.Thread(target=self._run, daemon=True, name=f"bed-{self.utt}")
 
     # -- being cut -----------------------------------------------------------
@@ -494,6 +524,12 @@ class Bed:
         if why:
             self.cut(why)
             raise _Cut
+        if self.started_t is not None and now >= self._next_clock:
+            self._next_clock = now + CLOCK_S   # the song clock, kept fresh in bed.json
+            try:
+                self.beds._write()
+            except OSError:
+                pass
         if self.ducker is not None:
             try:
                 self.ducker.tick()
@@ -529,6 +565,7 @@ class Bed:
         except Exception as e:  # noqa: BLE001
             return _player.said_unplayed(item, "error", detail=str(e)[:300])
         sr = dec.sample_rate
+        ticks, ticks_rec = _ticks_for(item, sr, self.d)
         meta = {"text": text, "who": item.get("agent")}
         try:   # every bed: the mixer's bed_volume is its gain; lines join it
             level = _voices._pct(item.get("volume"))
@@ -541,6 +578,7 @@ class Bed:
             self.ready.set()   # a line to its device waits for this, not longer
         name = getattr(out, "name", item["device"])
         self.device = name
+        self._out, self._sr = out, sr
         step = int(sr * _backends.BLOCK_S)
         written, started = 0, False
         reason, detail = "done", None
@@ -569,11 +607,17 @@ class Bed:
                                         lane="file", duck=item.get("duck"),
                                         leapfrog=self.leapfrog or None)
                         started = True
+                        # its song has a beat map: the stamps helper starts now, on its own
+                        # thread (the bed's blocks never wait on it), so a line can flow
+                        threading.Thread(target=_flow_warm, args=(item, self.d), daemon=True,
+                                         name="flow-warm").start()
                         # a line already playing ducks it at once (unless its duck is off)
                         self.ducker = Ducker(self, out.mixer, _duck_level(duck),
                                              _restore_s(duck), over, name, gate=self._gate)
                         self.ducker.tick()
                     sub = block[i:i + step]
+                    if ticks is not None:   # mouth play --ticks: frame `written` is the bed's
+                        sub = ticks.over(sub, written)
                     out.write(sub)
                     written += len(sub)
             out.drain()
@@ -613,12 +657,14 @@ class Bed:
             lane="file", duck=item.get("duck"),
             ducks=self.ducker.count if self.ducker else 0,
             ducked_s=self.ducker.ducked_s if self.ducker else 0.0,
-            ducks_skipped=self.ducker.skipped if self.ducker else 0)
+            ducks_skipped=self.ducker.skipped if self.ducker else 0,
+            **({"ticks": ticks.record() if ticks is not None else ticks_rec}
+               if item.get("ticks") else {}))
 
     def _gate(self) -> tuple:
         """Dip or not, asked live: its own item, so its
         per-call ``--duck``/``--no-duck`` beats a ``mouth duck`` override."""
-        return _duckswitch.decide(self.item, self.d)
+        return _duckswitch.decide(self.item, self.d, device=self.item.get("device"))
 
     def entry(self) -> dict:
         """Its ``bed.json`` entry (and ``mouth status``'s music row)."""
@@ -631,7 +677,23 @@ class Bed:
                 "started_t": self.started_t, "volume": it.get("volume"),
                 "volume_from": it.get("volume_from"), "duck": it.get("duck"),
                 "ducked": bool(self.ducker and self.ducker.down),
-                "duck_by": self.ducker.by if self.ducker else None}
+                "duck_by": self.ducker.by if self.ducker else None,
+                **self.clock()}
+
+    def clock(self) -> dict:
+        """The song's clock, beside ``started_t``: ``song_s`` (song seconds of the frame its
+        mixer has taken: ``--start`` plus the frames played), ``song_s_t`` (the wall time it
+        was read) and ``held`` (the song is not moving: not begun, or its lane taking
+        nothing). A reader advances ``song_s`` by the wall time since, unless held
+        (:func:`mouth.songmap.now_s`)."""
+        t = time.time()
+        start = round(float(self.item.get("start") or 0.0), 3)
+        out, sr = self._out, self._sr
+        if out is None or not sr or self.started_t is None:
+            return {"song_s": None, "song_s_t": round(t, 3), "held": True}
+        played = int(getattr(out, "frames_played", 0) or 0)
+        return {"song_s": round(start + played / sr, 3), "song_s_t": round(t, 3),
+                "held": bool(getattr(out, "closed", False))}
 
 
 # -- every bed of one player ---------------------------------------------------
@@ -690,6 +752,12 @@ class Beds:
                     bed.ducker.tick(barge=False)   # the user's voice is the bed's own poll's
                 except Exception:  # noqa: BLE001 - a duck must never stop a line
                     pass
+
+    def line_held(self) -> None:
+        """A line is held for a frame of the music (flow): nothing is being said until
+        the music reaches it, so the ``say`` cause lets go; ``line_started`` takes it
+        again on the line's first frame. A held line never ducks early."""
+        self.saying = False
 
     def lines_done(self) -> None:
         """The player found nothing playable: the ``say`` cause lets go (its beds

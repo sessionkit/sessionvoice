@@ -6,6 +6,9 @@
     ears services schema [--dry-run]
     ears services uninstall [--only ...]
 
+On Linux install, status and uninstall do the speech server alone, as a unit of the user's
+systemd (ears.speech_linux). The rest of this page is a Mac's.
+
 Eight services, each a macOS launch agent labelled dev.sessionkit.voice.ears-<name>, but speech,
 which is dev.sessionkit.voice.mlx-audio, sounds, which is two agents under their own labels, and
 talk, which is dev.sessionkit.voice.talk:
@@ -225,7 +228,8 @@ The file is built from this module's own facts (label, --only word, port; ears.s
 and written atomically. A write that fails rolls back no job: the verb finishes its launchd
 work, prints one stderr line naming the file and the reason, and exits 3
 (service_files.EXIT_UNWRITTEN: the job stands, the file is not written). 2 wins over 3: a
-refusal, a job not loaded and a mic NOT HEARD all exit 2.
+refusal, a job not loaded and a mic NOT HEARD all exit 2. 4 (EXIT_LISTENS): uninstall could not
+end what the keeper left listening (ears.leftover).
 """
 from __future__ import annotations
 
@@ -241,6 +245,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import boxes, envnames, heard, heardbox, maildir, mic_check, speech   # speech: the server on :8890, found or ours
+from . import leftover        # the captures a keeper leaves running: uninstall ends them
 from . import service_files   # the kit's <name>.json per job: written once ours loads, kept on uninstall
 from .home import SETTINGS as _VOICE_SETTINGS   # <kit root>/voice/settings
 from .home import log_dir
@@ -257,6 +262,8 @@ PREFIX = "dev.sessionkit.voice.ears-"
 # (stt, mouth, keeper, mail, speakers) or OLD (call, room); speech's old label is
 # speech.OLD_LABELS
 OLD_PREFIXES = ("com.sessionvoice.ears-", "com.voicemode.ears-")
+KEEPER_GONE_S = 25.0        # how long uninstall waits for its keeper: launchd kills a job at 20 s
+EXIT_LISTENS = 4            # uninstall: something of ours still listens, and it said which
 BOOT_WAIT_S = 10.0          # how long a load waits for the job it replaces (old label or new) to go
 ALL = ("stt", "speech", "mouth", "keeper", "mail", "speakers", "sounds", "talk")
 # what a bare install loads; stt only with --apple, speakers and talk only by --only.
@@ -1882,6 +1889,16 @@ def set_listen(dry_run: bool = False) -> str:
     return f"listen {'would be ' if dry_run else ''}{LISTEN_ON}"
 
 
+#: the jobs that must keep up with the user in real time: the keeper (its captures and their
+#: live recogniser are its children) and the mouth (it feeds the output device). launchd puts a
+#: job with no ProcessType under "light resource limits": every thread capped at the utility
+#: priority, so when a burst fills the slow cores (a lid-open's wake work), they wait there
+#: while the fast cores sit idle. On 26 Nov the recogniser fell up to 51 s behind and the mouth
+#: left device gaps that way. Interactive is an app's priority, which macOS puts on the fast
+#: cores; a thread can't raise itself past the job's cap, so it is set here, per job.
+VOICE_JOBS = ("keeper", "mouth")
+
+
 def spec(name: str, notify: str | None = None, talk_env: dict | None = None) -> dict:
     """The launch agent for one service, as a plist dict. ``notify``: the keeper's EARS_NOTIFY,
     the address its notices go to (unset: log only, ears-keeper.sh's NOTIFY). ``talk_env``: the
@@ -1941,6 +1958,8 @@ def spec(name: str, notify: str | None = None, talk_env: dict | None = None) -> 
          "ThrottleInterval": 10,
          "StandardOutPath": str(log),
          "StandardErrorPath": str(log)}
+    if name in VOICE_JOBS:
+        d["ProcessType"] = "Interactive"
     if name == "keeper":
         # a keeper restart adopts the running captures, room and call alike: no gap
         d["AbandonProcessGroup"] = True
@@ -2656,7 +2675,8 @@ NO_AGENT_MEANS = ("a phone-only Mac (for example a Delta bot): nobody is woken, 
 EXIT_HELP = ("Exit status: 0 done; 2 a usage error, a refusal, no launchd, a job that did "
              "not load, or a mic NOT HEARD; 3 install or uninstall did its launchd work but "
              "could not write a service file (~/.sessionkit/voice/services/<name>.json): the "
-             "job stands, and one stderr line names the file and why. 2 wins over 3.")
+             "job stands, and one stderr line names the file and why; 4 uninstall could not end "
+             "something that still listens, and a WARNING line names it. 2 and 4 win over 3.")
 
 PHONE_ONLY = ("A phone-only Mac (for example one that runs a Delta bot, with no agent seat to wake): "
               "install with --no-agent. Nobody is woken when you speak, and the keeper's notices go "
@@ -2886,14 +2906,17 @@ def _stray_sidecars() -> str | None:
 
 def _speakers_row(listed: dict[str, str]) -> str:
     """The speakers status row: exactly one of not installed / installed, not enrolled (no
-    refs/*.wav: wins whether or not the job is loaded) / running, pid N / loaded, not running."""
-    pid = next((listed[l] for l in _labels("speakers") if l in listed), None)   # new label first
-    if pid is None and not any((AGENTS / f"{l}.plist").exists() for l in _labels("speakers")):
+    refs/*.wav: wins whether or not the job is loaded) / running, pid N / loaded, not running /
+    installed, NOT loaded (:func:`_state` decides the last three)."""
+    labels = _labels("speakers")                                            # new label first
+    label = next((l for l in labels if l in listed), None) or next(
+        (l for l in labels if (AGENTS / f"{l}.plist").exists()), None)
+    if label is None:
         return "not installed"
     if not _speakers_enrolled():
         return (f"installed, not enrolled (no reference in {speakers_home() / 'refs'}: "
                 "`ears speakers enrol`)")
-    return "running, pid " + pid if pid and pid != "-" else "loaded, not running"
+    return _state(listed.get(label), label)
 
 
 def _installed_state(job: str, path: Path) -> str | None:
@@ -3414,6 +3437,8 @@ def mic_step(names, dry_run: bool, listen: bool, hands: dict, keeper: _KeeperLoa
         on = listen or (path.exists() and mc.listening(mc.keeper_conf(path)))
         if not on:
             print(mc.row(mc.NC_LISTEN_OFF))
+        elif not mc.room_wanted(mc.keeper_conf(path)):
+            print(mc.row(mc.NC_ROOM_OFF))
         elif not seconds:
             print(mc.row(mc.NC_OFF))
         else:
@@ -3425,6 +3450,9 @@ def mic_step(names, dry_run: bool, listen: bool, hands: dict, keeper: _KeeperLoa
     conf = mc.keeper_conf(path)
     if not mc.listening(conf):
         print(mc.row(mc.NC_LISTEN_OFF))
+        return False
+    if not mc.room_wanted(conf):
+        print(mc.row(mc.NC_ROOM_OFF))
         return False
     if not seconds:
         print(mc.row(mc.NC_OFF))
@@ -3634,14 +3662,17 @@ def install(names, dry_run=False, agent=None, notify=None, no_prefetch=False, ag
 
 
 def uninstall(names, dry_run: bool = False) -> int:
-    """Boot out and delete the plist of every label NAMES' agents may be under. ``dry_run``
+    """Boot out and delete the plist of every label NAMES' agents may be under. With the
+    keeper goes what it left listening: its captures outlive it (ears.leftover). ``dry_run``
     says each label it would boot out and each plist it would delete, and changes
     nothing: no launchctl call at all, no file removed. A temp HOME would not contain a real
-    run: the bootout acts on the user's own launchd domain. Exit 0, or
-    ``service_files.EXIT_UNWRITTEN`` (3) when a job was booted out but its service file could
+    run: the bootout acts on the user's own launchd domain. Exit 0; EXIT_LISTENS (4) when
+    something of ours still listens; or ``service_files.EXIT_UNWRITTEN`` (3) when a job was booted out but its service file could
     not be rewritten (one line on stderr each)."""
     uid = os.getuid()
     unwritten = False
+    went = []                 # the keeper's labels booted out here
+    listens = False           # something of ours that uninstall could not end
     names = jobs(names)       # sounds: its two agents
     if "keeper" in names:
         names = list(names) + [o for o in OLD if o not in names]
@@ -3661,6 +3692,8 @@ def uninstall(names, dry_run: bool = False) -> int:
                 continue
             _launchctl("bootout", f"gui/{uid}/{label}")
             plist.unlink(missing_ok=True)
+            if n == "keeper" or n in OLD:
+                went.append(label)
         venv = f" ({_label(n)}; its venv stays in {speech_home()})" if n == "speech" else ""
         print(f"{n:6s} {'would be removed' if dry_run else 'removed'}{venv}")
         if n in OLD:                          # call and room: the keeper's, no file of their own
@@ -3671,15 +3704,33 @@ def uninstall(names, dry_run: bool = False) -> int:
             left = hand or _hand_plist(n)      # under its old name: never booted out, never asked
             if service_files.save(n, False, left and hand_runs(left), verb=UNINSTALL) is None:
                 unwritten = True              # booted out all the same: exit 3, never rolled back
+    if "keeper" in names:
+        if dry_run:
+            lines = leftover.would_stop(keeper_run())
+        else:                                 # its loop first: until it has gone it starts another
+            stuck = _gone_or_stuck(uid, went, KEEPER_GONE_S)
+            lines, listens = leftover.stop(keeper_run(), ours_runs=bool(stuck))
+        for line in lines:
+            print(line, file=sys.stderr if "WARNING" in line else sys.stdout)
     if dry_run:
         print("dry run: nothing booted out, nothing deleted")
+    if listens:
+        return EXIT_LISTENS
     return service_files.EXIT_UNWRITTEN if unwritten else 0
 
 
+#: A status row whose plist is on disk while launchd has no such job: its install failed, or its
+#: user is not logged in at the screen (then there is no gui domain, and bootstrap answers 125).
+NOT_LOADED = "installed, NOT loaded"
+
+
 def _state(pid: str | None, label: str) -> str:
-    """A status row's state for LABEL: running (its pid), loaded, or only its plist on disk."""
+    """A status row's state for LABEL. PID is what `launchctl list` says, None when it has no such
+    label. A plist on disk is no loaded job: launchd is asked."""
     if pid is None:
-        return "not installed" if not (AGENTS / f"{label}.plist").exists() else "loaded, not running"
+        if not (AGENTS / f"{label}.plist").exists():
+            return "not installed"
+        return "loaded, not running" if _loaded(os.getuid(), label) else NOT_LOADED
     return "running, pid " + pid if pid != "-" else "loaded, not running"
 
 
@@ -3881,7 +3932,8 @@ def main(argv=None) -> int:
     if not ("schema" in args and "--quiet" in args):   # the keeper's start says nothing of it
         warn_stranded("ears services")   # once per process: status and install alike
     a = p.parse_args(argv)
-    if a.verb in LAUNCHD_VERBS and not has_launchd():   # Linux: one line, not a traceback
+    linux = a.verb in LAUNCHD_VERBS and not has_launchd() and sys.platform.startswith("linux")
+    if a.verb in LAUNCHD_VERBS and not has_launchd() and not linux:   # one line, not a traceback
         print(f"ears services: {NO_LAUNCHD}", file=sys.stderr)
         return 2
     if a.only:
@@ -3894,6 +3946,9 @@ def main(argv=None) -> int:
     bad = [n for n in names if n not in ALL]
     if bad:
         p.error(f"unknown service {bad}; choose from {ALL}")
+    if linux:                 # systemd's side of the three verbs: speech alone, so far
+        from . import speech_linux
+        return speech_linux.run(a.verb, names, a.dry_run, prefetch_off(a.no_prefetch) is not None)
     names = jobs(names)       # sounds: its two agents, each its own label
     hosts = None
     if a.allow_host is not None:

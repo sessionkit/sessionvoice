@@ -39,7 +39,8 @@ It needs an Apple-silicon Mac (arm64) on macOS 14 or later, and `uv`.
   `ears speakers name DIR L0=alice L1=bob`, with the names the user gives.
 - **Status.** The `speakers` row reads `not installed`,
   `installed, not enrolled` (no reference yet, whether or not the job is
-  loaded), `running, pid N` or `loaded, not running`. Log:
+  loaded), `running, pid N`, `loaded, not running` or
+  `installed, NOT loaded` (launchd does not have the job). Log:
   `~/.sessionkit/voice/log/ears-speakers.log`.
 - **Uninstall.** `uninstall --only speakers`, or a bare `ears services
   uninstall`, boots the job out and removes its plist. The references and the
@@ -132,6 +133,31 @@ out here for the hand path, where `refs/` sits beside `run.sh`.
 
 Nobody's voice comes from anywhere else: the names come from what was said.
 The clips are someone's voice: 0600, and never in git (`.gitignore`).
+
+## A set per mic: `refs/SLUG/NAME.wav`
+
+A reference fits the mic it was made on. On one host the room set, made on
+another mic, named only a third of one person's AirPods speech; a clip of him
+from the AirPods named most of it. So a device can have its own clips:
+
+- `refs/SLUG/NAME.wav` replaces `NAME` for lines from the device whose slug is
+  `SLUG`: the keeper's `device_slug`, `airpods` for any AirPods input, `macbook`
+  for the built-in mic, else the device name's lower-case words joined by `-`.
+- The device's set is the room set with those names replaced. A clip for a
+  name the room set lacks is left out, and the log says so.
+- A device with no folder is named against the room set, exactly as before.
+- Each set is enrolled and checked at start, as the room set is. A set that
+  fails its check, or cannot be read, falls back to the room set with one log
+  line, and the side-car still starts.
+- Each row's `refset` says which set named the line: `room`, `call` or the slug.
+  A line with no audio was named by none, and has no `refset`.
+- `--device-refs DIR` looks for the folders in DIR instead of beside the room
+  clips; `--device-refs off` uses the room set for every mic. A new clip is
+  read at the side-car's next start.
+
+Make a device's clip the way `make-refs.py` makes one (pooled lines from that
+mic, the frames where the person talks alone, 12 s, the one-speaker check), and
+keep it 0600, out of git, like every reference.
 
 ## Calls: names for the call leg
 

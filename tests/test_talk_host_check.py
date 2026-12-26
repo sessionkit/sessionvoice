@@ -141,6 +141,7 @@ def get(port, path, **kw):
 
 # -- the rebinding case: a foreign Host is refused on every route -------------------
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ROUTES)
 def test_foreign_host_refused_on_every_route(talk, path):
     port = talk()
@@ -148,6 +149,7 @@ def test_foreign_host_refused_on_every_route(talk, path):
     assert f'Host "attacker.example:{port}"'.encode() in body
 
 
+@pytest.mark.needs_localhost
 def test_the_same_routes_are_served_to_loopback(talk):
     """The control: what the foreign Host was refused is there for 127.0.0.1."""
     port = talk()
@@ -158,6 +160,7 @@ def test_the_same_routes_are_served_to_loopback(talk):
     assert get(port, "/no/such/path", host=f"127.0.0.1:{port}")[0] == 404
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("name", ["127.0.0.1", "localhost", "LOCALHOST", "localhost."])
 @pytest.mark.parametrize("path", ["/", "/events?n=1"])
 def test_loopback_on_the_bound_port_served(talk, name, path):
@@ -165,6 +168,7 @@ def test_loopback_on_the_bound_port_served(talk, name, path):
     served(get(port, path, host=f"{name}:{port}"), path)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("host", [
     "127.0.0.1:1",                    # loopback, the wrong port
     "localhost:8780",                 # ... the default port, which this server is not on
@@ -195,6 +199,7 @@ def test_bad_hosts_refused(talk, host):
     refused(get(port, "/", host=host.format(port=port)))
 
 
+@pytest.mark.needs_localhost
 def test_missing_host_refused(talk):
     """HTTP/1.0 with no Host, and HTTP/1.1 with none."""
     port = talk()
@@ -202,6 +207,7 @@ def test_missing_host_refused(talk):
     assert b"no Host" in refused(raw(port, "/events?n=1", host=None))
 
 
+@pytest.mark.needs_localhost
 def test_duplicate_host_refused(talk):
     port = talk()
     good = f"127.0.0.1:{port}"
@@ -210,6 +216,7 @@ def test_duplicate_host_refused(talk):
     refused(raw(port, "/events?n=1", host=["attacker.example", good]))
 
 
+@pytest.mark.needs_localhost
 def test_forwarded_headers_ignored(talk):
     """A rebound page is same-origin to the browser, so it can set these."""
     port = talk()
@@ -219,6 +226,7 @@ def test_forwarded_headers_ignored(talk):
 
 # -- the bind host: --host as given, and as the socket reports it -------------------
 
+@pytest.mark.needs_localhost
 def test_bind_host_localhost_serves_both_names(talk):
     """Binding "localhost" leaves server_address[0] == "127.0.0.1": both are answered."""
     port = talk(host="localhost")
@@ -272,6 +280,7 @@ def test_a_bind_host_naming_no_one_address_adds_no_name(bound, any_addr):
     served(get(port, "/", host=f"localhost:{port}"))
 
 
+@pytest.mark.needs_localhost
 def test_make_server_records_the_bind_host(room):
     srv = server.make_server("localhost", 0)
     try:
@@ -283,6 +292,7 @@ def test_make_server_records_the_bind_host(room):
 
 # -- configured names ----------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_configured_name_portless_served(talk):
     """tailscale serve passes the browser's Host through with no port."""
     port = talk(allow={"talk.example.ts.net"})
@@ -295,6 +305,7 @@ def test_configured_name_portless_served(talk):
     refused(get(port, "/", host="talk.example.ts.net.evil.com"))
 
 
+@pytest.mark.needs_localhost
 def test_configured_name_with_port_only_on_that_port(talk):
     port = talk(allow={"talk.example.ts.net:8443"})
     served(get(port, "/", host="talk.example.ts.net:8443"))
@@ -304,12 +315,14 @@ def test_configured_name_with_port_only_on_that_port(talk):
     refused(get(port, "/", host=f"talk.example.ts.net:{port}"))
 
 
+@pytest.mark.needs_localhost
 def test_configured_name_port_80_still_needs_the_port(talk):
     port = talk(allow={"talk.example.ts.net:80"})
     served(get(port, "/", host="talk.example.ts.net:80"))
     refused(get(port, "/", host="talk.example.ts.net"))
 
 
+@pytest.mark.needs_localhost
 def test_configured_names_do_not_widen_loopback(talk):
     port = talk(allow={"talk.example.ts.net"})
     served(get(port, "/", host=f"127.0.0.1:{port}"))
@@ -318,6 +331,7 @@ def test_configured_names_do_not_widen_loopback(talk):
 
 # -- Origin: defence in depth ------------------------------------------------------
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ["/", "/events?n=1", "/avatar/ivy"])
 @pytest.mark.parametrize("origin", [
     "http://attacker.example",
@@ -342,6 +356,7 @@ def test_bad_origin_refused(talk, path, origin):
     assert b"Origin" in body
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("origin", ["http://127.0.0.1:{port}", "http://localhost:{port}",
                                     "http://LOCALHOST:{port}/", "HTTP://127.0.0.1:{port}"])
 @pytest.mark.parametrize("path", ["/", "/events?n=1"])
@@ -350,6 +365,7 @@ def test_good_origin_served(talk, path, origin):
     served(get(port, path, host=f"127.0.0.1:{port}", headers=[("Origin", origin.format(port=port))]), path)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ["/", "/events?n=1"])
 def test_no_origin_served(talk, path):
     """Same-origin EventSource, plain navigation and curl send none."""
@@ -357,6 +373,7 @@ def test_no_origin_served(talk, path):
     served(get(port, path, host=f"127.0.0.1:{port}"), path)
 
 
+@pytest.mark.needs_localhost
 def test_duplicate_origin_refused(talk):
     port = talk()
     good = f"http://127.0.0.1:{port}"
@@ -364,6 +381,7 @@ def test_duplicate_origin_refused(talk):
         get(port, "/", host=f"127.0.0.1:{port}", headers=[("Origin", good), ("Origin", good)]))
 
 
+@pytest.mark.needs_localhost
 def test_tailscale_origin_served(talk):
     """The tailscale page: Host with no port, Origin https://<name> (443)."""
     port = talk(allow={"talk.example.ts.net"})
@@ -373,6 +391,7 @@ def test_tailscale_origin_served(talk):
                 headers=[("Origin", "https://attacker.example")]))
 
 
+@pytest.mark.needs_localhost
 def test_origin_matches_a_configured_name_with_port_on_hostname_alone(talk):
     port = talk(allow={"talk.example.ts.net:8443"})
     served(get(port, "/", host="talk.example.ts.net:8443", headers=[("Origin", "https://talk.example.ts.net")]))
@@ -380,6 +399,7 @@ def test_origin_matches_a_configured_name_with_port_on_hostname_alone(talk):
     refused(get(port, "/", host="talk.example.ts.net"))
 
 
+@pytest.mark.needs_localhost
 def test_good_origin_does_not_rescue_a_foreign_host(talk):
     port = talk()
     refused(get(port, "/", host=f"attacker.example:{port}", headers=[("Origin", f"http://127.0.0.1:{port}")]))
@@ -387,6 +407,7 @@ def test_good_origin_does_not_rescue_a_foreign_host(talk):
 
 # -- the refusal itself --------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_refusal_closes_the_connection(talk):
     """Keep-alive is on for HTTP/1.1, but a refused client gets no second request."""
     port = talk()
@@ -397,6 +418,7 @@ def test_refusal_closes_the_connection(talk):
     assert data.count(b"HTTP/1.") == 1 and data.startswith(b"HTTP/1.1 403")
 
 
+@pytest.mark.needs_localhost
 def test_refusal_echo_and_log_line_are_sanitised(talk, capsys):
     """A forged Host cannot put a newline, a control character or a wall of
     text into the body or the log; the log gets ONE line per refusal."""
@@ -434,6 +456,7 @@ def test_the_refusal_is_logged_before_its_403_is_written():
     assert events == [("log", '"GET /events HTTP/1.1" 403 refused: this browser is not paired')]
 
 
+@pytest.mark.needs_localhost
 def test_refusal_writes_nothing_of_the_room(talk):
     port = talk()
     status, hd, body = get(port, "/events?n=150", host=f"attacker.example:{port}")
@@ -543,6 +566,7 @@ def test_cli_empty_flag_refused(no_talk_env, capsys):
     serve.assert_not_called()
 
 
+@pytest.mark.needs_localhost     # `talk serve` binds 127.0.0.1, not through the `bound` fixture
 def test_cli_configured_name_reaches_the_running_server(no_talk_env, room, monkeypatch):
     """End to end through cli.main: the flag's name is answered, a stranger is not."""
     monkeypatch.setenv("TALK_ALLOW_HOSTS", "env.example.ts.net")

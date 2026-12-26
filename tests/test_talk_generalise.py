@@ -144,6 +144,7 @@ def live(env):
             t.join(5)
 
 
+@pytest.mark.needs_localhost
 def test_turns_and_mouth_lines_stream_with_no_seats(env, live):
     home, vm = env
     heard.turn("is the kettle on", source="mic")
@@ -180,6 +181,7 @@ def slow_tail(env):
         yield
 
 
+@pytest.mark.needs_localhost
 def test_live_row_streams_when_the_tail_opens_late(env, slow_tail, live):
     heard.turn("is the kettle on", source="mic")
     sse = SSE(live)
@@ -240,6 +242,7 @@ def test_smart_turn_when_named(env, tmp_path):
     assert kinds == ["partial", "smart"]
 
 
+@pytest.mark.needs_localhost
 def test_settings_reach_the_page(env, live):
     server.configure(person="Zed", settings_url="/settings/", call_url="https://host1.t.ts.net:8775/")
     sse = SSE(live)
@@ -258,6 +261,7 @@ def test_call_url_null_by_default(env):
     assert server.SETTINGS["call_url"] is None
 
 
+@pytest.mark.needs_localhost
 def test_call_url_reaches_the_page_byte_for_byte(env, live):
     url = "http://127.0.0.1:8775/"
     server.configure(call_url=url)

@@ -8,7 +8,7 @@ description: >-
   name in the room, keep a listener armed across turns, or know which wake
   rules to drop in a shop, on a call, or while the user thinks aloud; and to
   speak one line at a time on the user's device.
-tokens: 134/3509/8057  # seed/body/extras - run `skill tokens` after edits
+tokens: 134/3715/7711  # seed/body/extras
 ---
 
 # ears
@@ -57,6 +57,8 @@ from `scripts/`.
   re-arm only on its own fire.
 - `scripts/ears-mouth-tail [--back N] [--heartbeats]`: one live view of
   what the ears heard and what the mouth said, for debugging.
+- `mouth record start|stop|status`: tape what the mouth plays (never ffmpeg
+  avfoundation); the `mouth-record` skill atom in the sessionvoice store says how.
 - `mouth say --device <the user's device> --voice <yours> --hold turn-end --expires 300 "..."`:
   speak one line. Pass `--voice <yours>`, or set it once (docs/mouth.md,
   "Your voice") and leave it off. `--interest high` for a question (the
@@ -118,12 +120,9 @@ wakes.
     default in room mode). It only fires when YOUR line was the last one
     spoken, so the answer to your question reaches you with no name in it.
     `EARS_REPLY=0` turns it off.
-  - **Linger, `EARS_LINGER=300`**: every turn the user finishes wakes you,
-    until they have said nothing for 300 s. Use more than a minute: people
-    talk for more than a minute. The clock restarts on each of their lines
-    (heard-first `--linger`), so a long turn is never cut off. Then the arm
-    exits 124, and you re-arm without it. Arm it after each exchange.
-    `EARS_LIGHT` is the old name, and it still works.
+- **How long you stay woken after an exchange is the pager's, not the
+  waiter's**: one setting, `linger` (see the pager skill). The waiter
+  keeps no number of its own.
 - **Any mode, `EARS_SPEAKERS='alice,bob'`**: only a line the speaker
   side-car names as one of those people wakes you. Use it when a machine's
   own mouth, or someone else, could say your wake words.
@@ -192,6 +191,15 @@ wakes.
 - **Identifiers are unspeakable.** Say what it means; put the id in writing.
 - **A list goes in writing**, not speech; people read a list, they can't
   repeat one back.
+- **A line that ends your turn: `--over`.** When the say is the last thing
+  the turn does, `mouth say --over "..."` lets sessionmail's pager stop the
+  turn at it (if the seat's `over` switch is on), so the model is not called
+  once more only to stop. The mark is left only once the line is accepted.
+  Join anything after it with `&&`, never `;` or a pipe: a chain's exit
+  status is its last command's, and a failure it hides ends the turn
+  unread. Never flag a say that runs in the background (`&`, or a
+  background call): a later denied say could then end the turn unsaid. A
+  turn ended this way plays no stop sound.
 
 ## Reading the room from the log
 

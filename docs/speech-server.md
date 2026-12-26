@@ -5,6 +5,8 @@ speech-to-text and text-to-speech: the ears' default engine (Parakeet) and
 the mouth's Kokoro voices. `ears services install` finds one or installs its
 own. This page says how it decides, how you upgrade it, what it downloads,
 and what to use instead. It is one entry of [dependencies](dependencies.md).
+On Linux it is another program behind the same two calls: see
+[On Linux](#on-linux). The rest of this page is a Mac's.
 
 ## How install finds or installs it
 
@@ -136,6 +138,46 @@ commit sessionvoice expects. `--json` prints the same for a program, schema
 It reads the cache's files and never fetches. It only reports; it does not
 stop or change what the server loads. A real pin, fixed at install, is not
 built yet, so there is no upgrade step for the weights.
+
+## On Linux
+
+There is no mlx on Linux, so sessionvoice brings a small server of its own
+for the same port, the same two calls and the same two model names. It runs
+Parakeet and Kokoro on the processor, with no graphics card. The phone bot
+needs no setting for it.
+
+    ears services install --only speech
+    ears services status
+    ears services uninstall --only speech
+
+Install needs [uv](https://docs.astral.sh/uv/) and about 1 GB of disk under
+`~/.local/share/ears/speech` (`EARS_SPEECH_HOME` moves it):
+
+- **a venv** (about 140 MB), from `speech/requirements-linux.lock`, each
+  package checked against its hash;
+- **the models** (781 MB), each pinned by address, size and sha256. A
+  download that was cut off goes on from where it was;
+- **a unit** of your own systemd, `dev.sessionkit.voice.speech.service`. It
+  starts the server now and at each login, and again 5 s after it ends.
+
+It then waits until the server answers, and says so. While it runs it takes
+about 1.2 GB of memory. Its log is
+`~/.sessionkit/voice/log/ears-speech.log`: a line for each request, never
+what was said.
+
+- **To upgrade it,** run install again. It fetches what is missing and
+  restarts the server only when the code has changed.
+- **It runs while you are logged in.** For a computer nobody stays logged in
+  to, run `loginctl enable-linger` once.
+- **Another program on `:8890`** is named and left alone, and install exits 2.
+- **Without systemd** (in a container, say) install makes the venv, fetches
+  the models, prints the command that runs the server, and exits 2.
+- **Uninstall** removes the unit. The venv and the models stay.
+- **Voices:** Kokoro's own, but for its Japanese and Chinese ones. It cannot
+  copy a voice.
+
+The ears, the mouth and the other services are for a Mac so far. A bare
+`ears services install` on Linux says so and installs speech.
 
 ## Without it
 

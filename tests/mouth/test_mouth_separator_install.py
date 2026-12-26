@@ -37,6 +37,7 @@ def _safetensors(klass: str = KLASS, body: bytes = b"\0" * 64) -> bytes:
 
 
 GOOD = _safetensors()
+BEAT = b"beat-this-checkpoint" * 8          # the beat model's stand-in: a .ckpt is opaque here
 
 
 def _pin(data: bytes, klass: str = KLASS) -> separator.Model:
@@ -52,7 +53,10 @@ def rig(monkeypatch, tmp_path):
     home = tmp_path / "sephome"
     monkeypatch.setenv("MOUTH_SEPARATOR_HOME", str(home))
     monkeypatch.setattr(separator, "MODEL", _pin(GOOD))
-    state = {"home": home, "calls": [], "fetches": [], "payload": GOOD, "fail": None,
+    monkeypatch.setattr(separator, "BEAT_MODEL", replace(
+        separator.BEAT_MODEL, sha256=hashlib.sha256(BEAT).hexdigest(), size=len(BEAT)))
+    state = {"home": home, "calls": [], "fetches": [], "payload": GOOD, "beat_payload": BEAT,
+             "fail": None,
              "versions": {"demucs": "4.1.0", "torch": "2.14.1", "numpy": "2.3.0",
                           "soundfile": "0.13.1"},
              "stamp_seen": []}
@@ -83,10 +87,11 @@ def rig(monkeypatch, tmp_path):
     def fetch(url, dest, limit, client=None):
         state["fetches"].append((url, Path(dest), limit))
         state["stamp_seen"].append(separator.stamp_path(home).exists())
-        if state["fail"] == "fetch":
+        beat = url == separator.BEAT_MODEL.url
+        if state["fail"] == ("beat_fetch" if beat else "fetch"):
             Path(dest).write_bytes(b"half")
             raise separator.FetchFailed("ConnectError: no route to host")
-        Path(dest).write_bytes(state["payload"])
+        Path(dest).write_bytes(state["beat_payload" if beat else "payload"])
 
     monkeypatch.setattr(separator, "_sh", sh)
     monkeypatch.setattr(separator, "_fetch", fetch)
@@ -196,9 +201,14 @@ def test_the_install_builds_the_venv_fetches_the_model_then_stamps(rig, capsys):
     ]
     model = separator.model_path(home)
     assert model == home / "models" / separator.MODEL.file and model.read_bytes() == GOOD
+    beat = separator.beat_model_path(home)
+    assert beat == home / "models" / "beat_this-final0.ckpt" and beat.read_bytes() == BEAT
     assert rig["fetches"] == [(separator.MODEL.url, model.with_name(f".{model.name}.part"),
-                               separator.MODEL.size)]
+                               separator.MODEL.size),
+                              (separator.BEAT_MODEL.url, beat.with_name(f".{beat.name}.part"),
+                               separator.BEAT_MODEL.size)]
     assert not model.with_name(f".{model.name}.part").exists()
+    assert not beat.with_name(f".{beat.name}.part").exists()
     assert rig["stamp_seen"] and not any(rig["stamp_seen"])   # no stamp while any step ran
     stamp = json.loads(separator.stamp_path(home).read_text())
     assert stamp["schema"] == "mouth.separator/1" and stamp["separator"] == "demucs"
@@ -207,8 +217,13 @@ def test_the_install_builds_the_venv_fetches_the_model_then_stamps(rig, capsys):
                               "sha256": separator.MODEL.sha256, "size": len(GOOD),
                               "repo": "adefossez/HTDemucs",
                               "revision": separator.MODEL.revision}
+    assert stamp["beat_model"] == {"name": separator.BEAT_MODEL.name, "path": str(beat),
+                                   "sha256": separator.BEAT_MODEL.sha256, "size": len(BEAT),
+                                   "url": separator.BEAT_MODEL.url}
     assert stamp["lock"]["sha256"] == hashlib.sha256(lock.read_bytes()).hexdigest()
     assert separator.read_stamp() == stamp and separator.installed()
+    assert separator.beat_model() == {"python": str(py), "path": str(beat),
+                                      "sha256": separator.BEAT_MODEL.sha256}
     assert f"separator installed: {separator.stamp_path(home)}" in out
     # sizes first: the plan's lines come before any step's
     assert out.index(f"{len(GOOD):,} bytes") < out.index("building ")
@@ -304,8 +319,56 @@ def test_a_corrupt_model_already_there_is_fetched_again(rig, capsys):
     model.write_bytes(b"truncated")
     code, out, err = _run(capsys)
     assert code == 0, err
-    assert "is not the pinned file" in out and len(rig["fetches"]) == 1
+    assert "is not the pinned file" in out
+    assert [f[0] for f in rig["fetches"]] == [separator.MODEL.url, separator.BEAT_MODEL.url]
     assert model.read_bytes() == GOOD and separator.installed()
+
+
+# ---- the beat model -----------------------------------------------------------------------
+
+def test_a_beat_model_that_is_not_the_pinned_bytes_is_refused_and_removed(rig, capsys):
+    rig["beat_payload"] = b"x" * len(BEAT)
+    code, out, err = _run(capsys)
+    assert code == 2 and len(err) == 1
+    assert "the downloaded beat model was refused, and removed" in err[0] and "sha256" in err[0]
+    beat = separator.beat_model_path(rig["home"])
+    assert not beat.exists() and not beat.with_name(f".{beat.name}.part").exists()
+    assert not separator.installed() and separator.beat_model() is None
+
+
+def test_a_beat_model_download_that_fails_leaves_no_stamp(rig, capsys):
+    rig["fail"] = "beat_fetch"
+    code, out, err = _run(capsys)
+    assert code == 1 and "the download of beat_this-final0.ckpt failed" in err[0]
+    assert not separator.installed()
+
+
+def test_a_second_install_keeps_a_good_beat_model(rig, capsys):
+    assert _run(capsys)[0] == 0
+    rig["fetches"].clear()
+    code, out, err = _run(capsys)
+    assert code == 0 and rig["fetches"] == [] and "beat model present" in out
+
+
+def test_a_stamp_from_before_the_beat_model_still_splits_but_finds_no_beats(rig, capsys):
+    assert _run(capsys)[0] == 0
+    path = separator.stamp_path(rig["home"])
+    stamp = json.loads(path.read_text())
+    del stamp["beat_model"]
+    path.write_text(json.dumps(stamp))
+    assert separator.installed() and separator.beat_model() is None
+
+
+def test_a_beat_model_that_shrank_is_not_offered(rig, capsys):
+    assert _run(capsys)[0] == 0
+    separator.beat_model_path(rig["home"]).write_bytes(b"cut")
+    assert separator.installed() and separator.beat_model() is None
+
+
+def test_the_dry_run_names_the_beat_model_and_its_pin(rig, capsys):
+    code, out, err = _run(capsys, dry_run=True)
+    b = separator.BEAT_MODEL
+    assert code == 0 and f"beat model: {b.name}" in out and b.sha256 in out and b.url in out
 
 
 def test_safetensors_klass_reads_the_header_only(tmp_path):

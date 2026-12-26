@@ -386,6 +386,8 @@ def _state(sp, state):
         sp["listed"][OURS] = "777"                                       # running, but no refs
         return
     _enrol(sp, "theo")
+    if state == services.NOT_LOADED:
+        return                                                           # its files, and launchd has no job
     sp["listed"][OURS] = {"running, pid 777": "777", "loaded, not running": "-"}[state]
 
 
@@ -395,6 +397,7 @@ STATES = {
     "not enrolled, loaded": "installed, not enrolled",                   # it wins, loaded or not
     "running, pid 777": "running, pid 777",
     "loaded, not running": "loaded, not running",
+    services.NOT_LOADED: services.NOT_LOADED,
 }
 
 

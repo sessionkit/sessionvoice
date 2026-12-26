@@ -79,8 +79,20 @@ def say(text, **kw):
     return mouth.say(text, spawn=False, **kw)
 
 
+#: A guard, never a bound: how long a helper waits for the notices a player queued.
+DRAIN_S = 60.0
+
+
 def run_player(d: Path, idle: float = 0.3) -> threading.Thread:
-    t = threading.Thread(target=player.serve, kwargs={"d": d, "idle_exit_s": idle}, daemon=True)
+    """The player on a thread, which ends once the player has and every notice it queued
+    has been sent (notices go out on their own thread)."""
+    def serve() -> None:
+        try:
+            player.serve(d=d, idle_exit_s=idle)
+        finally:
+            notice.drain(DRAIN_S)
+
+    t = threading.Thread(target=serve, daemon=True)
     t.start()
     return t
 
@@ -90,7 +102,37 @@ def rows(logs: Path) -> list[dict]:
 
 
 def said(logs: Path) -> dict:
-    return {r["utt"]: r for r in rows(logs) if r["kind"] == "said"}
+    """The said rows by utt, each with ``end``: how its notice ended. That is the row's
+    own ``notice`` when it was decided at once, and for ``pending <addr>`` the outcome
+    on its ``event: notice`` row (None while the send runs)."""
+    rs = rows(logs)
+    ended = {r["utt"]: r["outcome"] for r in rs
+             if r["kind"] == "event" and r.get("event") == "notice"}
+    out = {}
+    for r in rs:
+        if r["kind"] == "said":
+            n = r.get("notice")
+            out[r["utt"]] = {**r, "end": ended.get(r["utt"]) if str(n or "").startswith(
+                "pending ") else n}
+    return out
+
+
+def ended(logs: Path) -> list:
+    """Every ``event: notice`` row: a queued notice's end."""
+    return [r for r in rows(logs) if r["kind"] == "event" and r.get("event") == "notice"]
+
+
+def dropped_now(item: dict, fields: dict) -> str:
+    """``notice.dropped``, then its end: the outcome decided at once, or, for a queued
+    send, the outcome its ``event: notice`` row records once it has run."""
+    out = notice.dropped(item, fields)
+    if not out.startswith("pending "):
+        return out
+    assert notice.drain(DRAIN_S)
+    from ears import heard
+
+    logs = Path(item["log_dir"]) if item.get("log_dir") else heard.log_dir()
+    return [r for r in ended(logs) if r["utt"] == item["utt"]][-1]["outcome"]
 
 
 def mails(env, name: str) -> list:
@@ -190,7 +232,7 @@ def test_r3_device_absent_mails_the_sender(env, monkeypatch):
     assert flag(argv, "-r") == mid and flag(argv, "--message-id") == m["Message-ID"]
     assert {"--raw", "--no-shorten", "--json"} <= set(argv)
     row = next(iter(said(env.logs).values()))
-    assert row["reason"] == "device-absent" and row["notice"] == f"sent ivy@{HOST}"
+    assert row["reason"] == "device-absent" and row["end"] == f"sent ivy@{HOST}"
 
 
 def test_r1_is_auto_generated_r3_auto_replied(env, monkeypatch):
@@ -244,7 +286,7 @@ def test_r1_device_absent_mails_the_session(env, monkeypatch):
     assert "`mouth devices`" in body
     assert body.rstrip().endswith("Replies to this mail are not spoken. To say it again, send a new line.")
     assert m["Mouth-Utt"] == item["utt"]
-    assert said(env.logs)[item["utt"]]["notice"] == f"sent s-test@{HOST}"
+    assert said(env.logs)[item["utt"]]["end"] == f"sent s-test@{HOST}"
 
 
 def test_r1_falls_back_to_the_agent_box(env, monkeypatch):
@@ -253,7 +295,7 @@ def test_r1_falls_back_to_the_agent_box(env, monkeypatch):
     item = say("hello there", device="airpods")
     run_player(env.d).join(5)
     assert len(mails(env, "ivy")) == 1
-    assert said(env.logs)[item["utt"]]["notice"] == f"sent ivy@{HOST}"
+    assert said(env.logs)[item["utt"]]["end"] == f"sent ivy@{HOST}"
 
 
 def test_r1_no_box_records_none(env, monkeypatch):
@@ -286,7 +328,7 @@ def test_synth_error_notifies(env, monkeypatch, told):
     run_player(env.d).join(5)
     m = told()[item["utt"]]
     assert m["Mouth-Notice"] == "error" and "no such voice" in m.get_content()
-    assert said(env.logs)[item["utt"]]["notice"] == f"sent s-test@{HOST}"
+    assert said(env.logs)[item["utt"]]["end"] == f"sent s-test@{HOST}"
 
 
 def test_error_mid_line_names_what_was_not_said(env, monkeypatch, told):
@@ -332,7 +374,7 @@ def test_stop_cut_and_flush_notify_each_line(env, told):
     assert got[a["utt"]]["Subject"].startswith("cut at ")
     assert got[b["utt"]]["Subject"] == 'not said, stop: "queued behind it"'
     rows_ = said(env.logs)
-    assert rows_[a["utt"]]["notice"] == rows_[b["utt"]]["notice"] == f"sent s-test@{HOST}"
+    assert rows_[a["utt"]]["end"] == rows_[b["utt"]]["end"] == f"sent s-test@{HOST}"
 
 
 def test_barge_in_cut_and_flush_notify(env, told):
@@ -422,7 +464,7 @@ def test_retract_by_another_notifies(env, monkeypatch, told):
     # D9 on R1: another session retracted it, so its sender is told
     utt = _retract_queued(env, monkeypatch, "s-other")
     assert told()[utt]["Mouth-Notice"] == "retracted"
-    assert said(env.logs)[utt]["notice"] == f"sent s-test@{HOST}"
+    assert said(env.logs)[utt]["end"] == f"sent s-test@{HOST}"
 
 
 def test_retract_by_its_sender_is_quiet(env, monkeypatch, told):
@@ -439,7 +481,7 @@ def test_self_retract_needs_a_session(env, monkeypatch):
     mkbox(env, "ivy")
     utt = _retract_queued(env, monkeypatch, None)
     assert [m["Mouth-Utt"] for m in mails(env, "ivy")] == [utt]
-    assert said(env.logs)[utt]["notice"] == f"sent ivy@{HOST}"
+    assert said(env.logs)[utt]["end"] == f"sent ivy@{HOST}"
 
 
 def test_retract_of_a_playing_line_notifies(env, told):
@@ -452,7 +494,7 @@ def test_retract_of_a_playing_line_notifies(env, told):
     th.join(8)
     row = said(env.logs)[a["utt"]]
     assert row["reason"] == "retracted" and row["played_s"] > 0
-    assert row["notice"] == f"sent s-test@{HOST}" and told()[a["utt"]]["Mouth-Notice"] == "retracted"
+    assert row["end"] == f"sent s-test@{HOST}" and told()[a["utt"]]["Mouth-Notice"] == "retracted"
 
 
 def _mailed_retract(env, sender, **headers):
@@ -473,7 +515,7 @@ def test_mailed_retract_by_its_sender_is_quiet(env):
 def test_mailed_retract_by_another_notifies(env, signed):
     # another sender's retract counts only signed (v2) or local (EARS-335 rule (b))
     row = _mailed_retract(env, f"vera@{HOST}", X_Session_Signature=signed("2"))
-    assert row["notice"] == f"sent ivy@{HOST}"
+    assert row["end"] == f"sent ivy@{HOST}"
     assert [m["Mouth-Notice"] for m in mails(env, "ivy")] == ["retracted"]
 
 
@@ -486,7 +528,7 @@ def test_an_unsigned_retract_by_another_is_refused_and_its_sender_told(env):
     rows = {r["mail_id"]: r for r in said(env.logs).values()}
     assert rows[mid]["reason"] == "done", "ivy's line is spoken"
     assert rows[rid]["reason"] == "untrusted"
-    assert rows[rid]["notice"] == f"sent vera@{HOST}"
+    assert rows[rid]["end"] == f"sent vera@{HOST}"
     assert [m["Mouth-Notice"] for m in mails(env, "vera")] == ["untrusted"]
     assert mails(env, "ivy") == []
 
@@ -495,7 +537,7 @@ def test_a_retracts_extras_cannot_claim_its_sender(env, signed):
     # N13: retracted_by is the retract mail's parsed From (_from), set after the extras
     extra = json.dumps({"mail_from": f"ivy@{HOST}", "_from": f"ivy@{HOST}"})
     row = _mailed_retract(env, f"vera@{HOST}", X_Mouth_Extra=extra, X_Session_Signature=signed("2"))
-    assert row["notice"] == f"sent ivy@{HOST}" and len(mails(env, "ivy")) == 1
+    assert row["end"] == f"sent ivy@{HOST}" and len(mails(env, "ivy")) == 1
 
 
 def test_expired_and_stale_notify(env, told):
@@ -516,7 +558,7 @@ def test_a_stale_held_line_notifies(env, monkeypatch, told):
     m = told()[item["utt"]]
     assert m["Mouth-Notice"] == "stale" and m["Priority"] is None    # stale wakes, as expiry does
     assert "went stale" in m.get_content()
-    assert said(env.logs)[item["utt"]]["notice"] == f"sent s-test@{HOST}"
+    assert said(env.logs)[item["utt"]]["end"] == f"sent s-test@{HOST}"
 
 
 def test_a_resumes_expiry_rides_and_names_the_line_it_resumed(env, told):
@@ -589,7 +631,7 @@ def test_delivery_failure_is_recorded_not_raised(env, monkeypatch):
     b = say("second", device="airpods")
     run_player(env.d).join(5)
     rows_ = said(env.logs)
-    assert rows_[a["utt"]]["notice"] == "failed: message send exit 75 kind mta: fake message: told to fail"
+    assert rows_[a["utt"]]["end"] == "failed: message send exit 75 kind mta: fake message: told to fail"
     assert rows_[b["utt"]]["notice"].startswith("failed: no message binary ($MOUTH_SENDMAIL: "
                                                 "/no/such/message is not an executable")
     assert flags(env) == ["T", "T"]                   # both still filed
@@ -696,10 +738,10 @@ def test_subject_is_at_most_69_characters():
 
 
 def test_cli_line_matches_the_mail():
-    rec = {"reason": "device-absent", "detail": "call 62216 is not live; live calls: none",
+    rec = {"reason": "device-absent", "detail": "call 62216 is not open; open calls: none",
            "played_s": 0.0}
     assert notice.cli_line("Yes, booked.", rec) == \
-        'mouth: not said, device-absent (call 62216 is not live; live calls: none): "Yes, booked."'
+        'mouth: not said, device-absent (call 62216 is not open; open calls: none): "Yes, booked."'
     assert notice.cli_line("x" * 400, rec).endswith('…"')
 
 
@@ -710,16 +752,26 @@ def _r1(env, n: int) -> list:
     return [{"utt": f"u{i}", "text": f"line {i}", "session": "s-test"} for i in range(n)]
 
 
+def _ends(env, n: int) -> list:
+    """The first N ``event: notice`` rows' (outcome, attempts), once the sends have run."""
+    from ears import heard
+
+    assert notice.drain(DRAIN_S)
+    got = [(r["outcome"], r["attempts"]) for r in ended(heard.log_dir())]
+    assert len(got) == n
+    return got
+
+
 def test_a_flush_shares_one_send_budget(env, monkeypatch):
+    # the sends are queued: no decision waits on one. The first times out twice (its
+    # retry), and that spends the burst's budget, so the other two are never tried
     monkeypatch.setattr(notice, "BURST_BUDGET_S", 1.0)
-    monkeypatch.setattr(notice, "SEND_TIMEOUT_S", 1.0)
+    monkeypatch.setattr(notice, "SEND_TIMEOUT_S", 0.5)
     monkeypatch.setenv("MOUTH_FAKE_SENDMAIL_SLEEP", "5")
-    t0 = time.monotonic()
     got = [notice.dropped(x, {"reason": "stop", "cut": True}) for x in _r1(env, 3)]
-    took = time.monotonic() - t0
-    assert got[0] == "failed: message send timed out after 1.0s"
-    assert got[1:] == ["failed: send budget spent"] * 2
-    assert took < 2.0                                  # at most one stall, not three
+    assert got == [f"pending s-test@{HOST}"] * 3
+    assert _ends(env, 3) == [("failed: message send timed out after 0.5s", 2),
+                             ("failed: send budget spent", 0), ("failed: send budget spent", 0)]
 
 
 def test_a_long_flush_under_a_stall_stalls_once(env, monkeypatch):
@@ -731,29 +783,26 @@ def test_a_long_flush_under_a_stall_stalls_once(env, monkeypatch):
     for x in _r1(env, 5):
         got.append(notice.dropped(x, {"reason": "stop", "cut": True}))
         time.sleep(0.4)
-    assert got[0].startswith("failed: message send timed out")
-    assert got[1:] == ["failed: send budget spent"] * 4
+    assert got == [f"pending s-test@{HOST}"] * 5
+    ends = _ends(env, 5)
+    assert ends[0] == ("failed: message send timed out after 0.5s", 2)
+    assert ends[1:] == [("failed: send budget spent", 0)] * 4
 
 
-def test_a_burst_has_a_cap(env, monkeypatch):
+def test_a_burst_has_a_cap(monkeypatch):
     # N19: a sustained flood cannot keep a spent budget spent for ever
     monkeypatch.setattr(notice, "BURST_BUDGET_S", 0.5)
-    monkeypatch.setattr(notice, "SEND_TIMEOUT_S", 0.5)
     monkeypatch.setattr(notice, "BURST_MAX_S", 1.35)
-    monkeypatch.setenv("MOUTH_FAKE_SENDMAIL_SLEEP", "5")
-    got = []
-    for x in _r1(env, 4):                              # at about 0, 0.85, 1.2 and 1.55 s
-        got.append(notice.dropped(x, {"reason": "stop", "cut": True}))
-        time.sleep(0.35)
-    timed_out = "failed: message send timed out after 0.5s"
-    # the 4th decision is still within the 1 s gap, but its burst is past the cap:
+    got, _ = _burst(monkeypatch, 0.5, 4, gap=0.35)    # at 0, 0.85, 1.2 and 1.55 s
+    # the 4th send is still within the 1 s gap, but its burst is past the cap:
     # a fresh burst, with a fresh budget, so it tries again
-    assert got == [timed_out, "failed: send budget spent", "failed: send budget spent", timed_out]
+    assert got == ["sent s-test@h", "failed: send budget spent", "failed: send budget spent",
+                   "sent s-test@h"]
 
 
 class _Clock:
     """``notice``'s clock, moved by hand: each fake send takes ``each`` seconds, or its
-    timeout if that is shorter (a send cut short by the budget times out)."""
+    timeout if that is shorter (then it times out)."""
 
     def __init__(self, each: float) -> None:
         self.t, self.each, self.sends = 1000.0, each, []
@@ -768,7 +817,8 @@ class _Clock:
         took = min(self.each, timeout)
         self.sends.append((self.t, took, timeout))
         self.t += took
-        return f"sent {addr}" if took >= self.each else f"failed: message send timed out after {timeout:.1f}s"
+        return (f"sent {addr}" if took >= self.each
+                else f"failed: message send timed out after {timeout:.1f}s"), 1
 
 
 def _burst(monkeypatch, each: float, n: int, gap: float = 0.0) -> tuple:
@@ -779,7 +829,7 @@ def _burst(monkeypatch, each: float, n: int, gap: float = 0.0) -> tuple:
     monkeypatch.setattr(notice, "_BUDGET", notice._Budget())
     got = []
     for _ in range(n):
-        got.append(notice._BUDGET.send("s-test@h", None))
+        got.append(notice._BUDGET.send("s-test@h", None)[0])
         clock.t += gap
     return got, clock
 
@@ -792,11 +842,13 @@ def test_a_burst_of_six_sends_every_notice_at_the_measured_send_time(monkeypatch
     assert [timeout for _, _, timeout in clock.sends] == [notice.SEND_TIMEOUT_S] * 6
 
 
-def test_the_old_budget_dropped_the_fifth_notice_of_a_burst(monkeypatch):
-    # the defect F1 found: at 5 s, a burst of 6 sends 4 and drops the rest
+def test_a_small_budget_starts_no_send_once_spent(monkeypatch):
+    # at 5 s, a burst of 6: five start (the fifth with 0.2 s left, and its whole
+    # timeout: the budget decides only whether a send starts), and the sixth is not tried
     monkeypatch.setattr(notice, "BURST_BUDGET_S", 5.0)
-    got, _ = _burst(monkeypatch, 1.2, 6)
-    assert got[:4] == ["sent s-test@h"] * 4 and not got[4].startswith("sent")
+    got, clock = _burst(monkeypatch, 1.2, 6)
+    assert got == ["sent s-test@h"] * 5 + ["failed: send budget spent"]
+    assert [timeout for _, _, timeout in clock.sends] == [notice.SEND_TIMEOUT_S] * 5
 
 
 def test_a_flood_is_still_bounded_by_the_burst_cap(monkeypatch):
@@ -806,13 +858,14 @@ def test_a_flood_is_still_bounded_by_the_burst_cap(monkeypatch):
     assert "failed: send budget spent" in got
     t0 = clock.sends[0][0]
     first = sum(took for at, took, _ in clock.sends if at < t0 + notice.BURST_MAX_S)
-    assert first <= notice.BURST_BUDGET_S + 1e-9                # never more than the budget
+    # never more than the budget, and the one send it let start with a little left
+    assert first <= notice.BURST_BUDGET_S + 1.2 + 1e-9
     later = [at for at, _, _ in clock.sends if at >= t0 + notice.BURST_MAX_S]
     assert later and later[0] - t0 < notice.BURST_MAX_S + 1.2  # the cap starts a fresh one
 
 
 def test_a_healthy_flush_sends_every_notice(env):
-    got = [notice.dropped(x, {"reason": "stop", "cut": True}) for x in _r1(env, 3)]
+    got = [dropped_now(x, {"reason": "stop", "cut": True}) for x in _r1(env, 3)]
     assert got == [f"sent s-test@{HOST}"] * 3 and len(mails(env, "s-test")) == 3
 
 
@@ -920,7 +973,7 @@ def test_a_waiter_that_has_gone_is_mailed(env, monkeypatch, told):
     run_player(env.d).join(5)
     (utt, m), = told().items()
     assert m["Mouth-Notice"] == "device-absent"
-    assert said(env.logs)[utt]["notice"] == f"sent s-test@{HOST}"
+    assert said(env.logs)[utt]["end"] == f"sent s-test@{HOST}"
 
 
 def _sound_out_the_lock(env, seen: dict):
@@ -1078,7 +1131,7 @@ def test_a_mailed_line_claiming_a_wait_is_still_mailed(env, monkeypatch):
     finally:
         mouth._wait_unlock(lock)
     assert len(mails(env, "ivy")) == 1
-    assert next(iter(said(env.logs).values()))["notice"] == f"sent ivy@{HOST}"
+    assert next(iter(said(env.logs).values()))["end"] == f"sent ivy@{HOST}"
 
 
 # -- D11: a refused sender gets a said row, a record only ---------------------------
@@ -1159,7 +1212,7 @@ def test_a_dead_players_line_is_recovered_as_lost(env, told):
     row = said(env.logs)[a["utt"]]
     assert row["reason"] == "lost" and row["cut"] is True
     assert "the player stopped before it filed this line" in row["detail"]
-    assert row["notice"] == f"sent s-test@{HOST}"
+    assert row["end"] == f"sent s-test@{HOST}"
     m = told()[a["utt"]]
     assert m["Mouth-Notice"] == "lost" and "heard:  unknown" in m.get_content()
     assert flags(env) == ["T"]
@@ -1279,7 +1332,7 @@ def test_a_lost_line_of_no_known_age_is_not_mailed(env):
         assert notice.dropped(item, {"reason": "lost", "cut": True}) == \
             "none: recovered an unknown time after it was asked, too old to mail"
     young = {"utt": "u2", "text": "x", "session": "s-test", "requested_t": time.time() - 60}
-    assert notice.dropped(young, {"reason": "lost", "cut": True}) == f"sent s-test@{HOST}"
+    assert dropped_now(young, {"reason": "lost", "cut": True}) == f"sent s-test@{HOST}"
 
 
 # -- EARS-346: the retracting CLI is the service --------------------------------------
@@ -1304,5 +1357,5 @@ def test_a_cli_retract_by_another_still_uses_the_default_message(env, monkeypatc
         assert cli.main(["retract", b["utt"]]) == 0
     th.join(8)
     mouth.stop()
-    assert said(env.logs)[b["utt"]]["notice"] == f"sent s-test@{HOST}"
+    assert said(env.logs)[b["utt"]]["end"] == f"sent s-test@{HOST}"
     assert told()[b["utt"]]["Mouth-Notice"] == "retracted"

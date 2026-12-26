@@ -1,0 +1,4 @@
+#!/bin/sh
+# push CI runs the suite with this on each pushed branch; CI_JUNIT is where its results go
+PATH="/opt/homebrew/bin:$PATH"; export PATH  # ffmpeg
+exec uv run --locked pytest -q -rs -n 8 --junitxml="$CI_JUNIT"

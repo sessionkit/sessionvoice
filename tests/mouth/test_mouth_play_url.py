@@ -443,7 +443,8 @@ def test_every_refusal_exits_non_zero_with_nothing_queued(home, capsys, case):
 def test_play_has_no_new_options(home, capsys):
     """Need 5: the remote switch has no flag. The option set is pinned: d31c31f's,
     plus ``--last``, the third queue mode beside ``--now`` and ``--next``, and the
-    four of ``--find`` (``--find``, ``--finder``, ``--matches``, ``--pick``)."""
+    four of ``--find`` (``--find``, ``--finder``, ``--matches``, ``--pick``), and the two of
+    ``--ticks`` (``--ticks``, ``--ticks-ones``: a tick on each beat of the song's map)."""
     with pytest.raises(SystemExit):
         cli.main(["play", "--help"])
     usage = capsys.readouterr().out
@@ -451,7 +452,8 @@ def test_play_has_no_new_options(home, capsys):
     assert got == {"-h", "--help", "--start", "--end", "--device", "--pan", "--channel",
                    "--log-dir", "--volume", "--duck", "--no-duck", "--duck-level",
                    "--instrumental", "--no-instrumental", "--stem", "--wait", "--next",
-                   "--now", "--last", "--find", "--finder", "--matches", "--pick"}
+                   "--now", "--last", "--find", "--finder", "--matches", "--pick",
+                   "--ticks", "--ticks-ones"}
 
 
 def test_the_help_says_source_is_a_path_or_a_url(home, capsys):

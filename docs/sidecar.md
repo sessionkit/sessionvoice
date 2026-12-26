@@ -129,6 +129,77 @@ Four layouts, first hit wins. They are read, never moved or written.
   outside, an instrumental or stem is used only if its real path, links
   resolved, is inside the sounds directory, as its source file must be.
 
+## The beat map, `beats.json`
+
+`mouth beats FILE` writes it in the folder `mouth split` writes, beside
+`split.json`, and a made split writes it too. One JSON object; a reader
+ignores keys it does not know.
+
+| Key | What it holds |
+| --- | --- |
+| `version` | `1`. |
+| `made_t` | When it was made, Unix seconds. |
+| `grid` | `line` or `beats`; absent is `line`. |
+| `source_stat` | Beat This! maps: the song's `size` and `mtime_ns`. |
+| `stem` | Drum-stem maps: the stem, inside the folder. |
+| `stem_stat` | Drum-stem maps: that stem's `size` and `mtime_ns`. |
+| `beat_s`, `bpm` | The beat's length in seconds, and the tempo. |
+| `beats_per_bar`, `bar_s` | Beats in a bar, and the bar in seconds. |
+| `bar1_s` | Where bar 1 starts: the first bar at or after 0 s. |
+| `one` | The downbeat the bars count from: `t`, `bar`, `by`. |
+| `fit` | How it was fitted; its keys depend on `fit.by`. |
+| `beat` | Who named the beat: `by`, `first_s`, `snare`. |
+| `beat_times` | Beat This! maps: every beat it found, seconds. |
+| `downbeat_times` | Beat This! maps: every downbeat it found. |
+| `bar_times` | `beats` grids: where each bar starts. |
+| `beat_this` | Beat This! maps: its `versions` and `run_s`. |
+
+- **Two kinds of grid.** A `line` grid: beat `k` falls at `bar1_s + k *
+  beat_s`, bar `k` at `bar1_s + k * bar_s`. A `beats` grid, for a song whose
+  tempo drifts or changes: bar `k` starts at `bar_times[k]` (bar 1 being the
+  first at or after 0 s), the beats are `beat_times`, and before the first
+  and after the last the bars go on at the length of the nearest four.
+  `beat_s`, `bpm` and `bar_s` are then medians, for show: a reader that
+  places anything reads the lists. A reader that knows only the line reads a
+  `beats` grid wrongly, so it must check `grid`.
+- **Beat This!** (`fit.by` `beat_this`): CPJKU's beat and downbeat tracker
+  ran on the song itself, the whole mix. `beat_times` and `downbeat_times`
+  are what it found, on its 20 ms frames. A `line` is a least-squares line
+  through the beats, dropping any more than 40 ms off it, held to the same
+  limits as the kicks' (`beats_used`, `scatter_ms`, `drift_ms`); the one is
+  the beat most downbeats fall on (`one_votes`, their share of
+  `one_voters`), and a line holds only when that share is 60 % or more. With
+  fewer than five downbeats on it, the one is a guess (`beat.one` is
+  `guess`, `one.by` is `guess`). A `beats`
+  grid holds when 95 % of the beat intervals are within 12 % of their
+  neighbours' median (`regular`) and 75 % of the bars are one length
+  (`bars_at_length`); `fit.line` says why no line held.
+- **A line from the kicks** (`fit.by` absent). Beat `k` falls at `bar1_s + k * beat_s`. The
+  tempo is the one the drum stem's kick times pile up at when folded at the
+  beat, and the line is fitted by least squares through the kicks at the
+  fullest place in the beat, so the tempo holds for the whole song. The
+  kicks need not be on every beat: `kicks_used` counts those on the line.
+  A song whose tempo drifts or changes is refused, not stored: `drift_ms`
+  is the most the line is off the kicks in any 16 beats. Between `span_s`
+  the kicks were heard; outside it the grid is the same line carried on.
+- **`beat.by`** is `snare` when the stem's snare band vouched for the line:
+  its onsets, folded at two beats, sit in one place on the line's eighths
+  for the whole song. The beat is then where the snare says, which is half
+  a beat off the line (`snare.shift` is `half`) when most kicks are on the
+  "and". It is `kicks` when no snare vouched; the line then keeps at least
+  80 % of the kicks. `snare` holds what was measured: `onsets`, `share`,
+  `share_3`, `off_ms`, `moves_ms`, and `why` when it did not vouch.
+- **`one.by`** is `beat_this`, `guess` or `named` (`mouth beats --one
+  SECONDS`, with `named_s` the moment given). The guess is the first kick on
+  a beat (`beat.first_s`); a beat the snare falls on is passed over, since
+  the snare is on 2 and 4. A named one on a `beats` grid moves every bar by
+  the same number of beats.
+- **Current:** a Beat This! map while the song's size and mtime equal
+  `source_stat`, whatever the split; a drum-stem map while the split's
+  outputs are current and the drum stem's size and mtime equal `stem_stat`.
+  A new split makes a new stem, so a drum-stem map, and a `named` one with
+  it, must be made again. A stale map is ignored, never moved or removed.
+
 ## Where a split's state is kept
 
 Not in the sidecar. `<mouth dir>/splits/` holds one status file per source

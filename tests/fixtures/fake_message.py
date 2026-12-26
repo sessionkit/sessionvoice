@@ -12,6 +12,12 @@ one object, as the real one does:
 - ``{"sent": "yes", "id": "<N.fake@host>"}``, exit 0;
 - a TO in ``$EARS_FAKE_MESSAGE_DEAD`` (a comma list): ``sent: no``, kind
   ``address``, exit 3, as one dead box refuses the real send;
+- with ``$EARS_FAKE_MESSAGE_BOXES`` (a file, one box a line): ``path NAME`` exits 0
+  when NAME is in it, else 2; ``setup --box NAME`` adds it and exits 4, as the real
+  one does with steps left, or adds nothing with ``$EARS_FAKE_MESSAGE_NO_SETUP``;
+  a TO in ``calls+...`` with no ``calls`` in it: kind ``undeliverable``, exit 3;
+- a TO in ``$EARS_FAKE_MESSAGE_UNDELIVERABLE`` (a comma list): kind ``undeliverable``,
+  exit 3, the real one's word for any box that is not there;
 - a subject the real one refuses (not ASCII, or a backtick, ``$(`` or a line
   break, or past 69 characters): kind ``subject``, exit 2;
 - no seat in the env (``TM_AGENT_ADDRESS``): kind ``identity``, exit 2;
@@ -56,9 +62,27 @@ with open(log, "a") as f:
 plan = os.environ.get("EARS_FAKE_MESSAGE_PLAN", "")
 if index < len(plan) and plan[index] == "f":
     answer({"sent": "no", "kind": "mta", "message": f"planned failure, call {index}"}, 75)
+boxes = os.environ.get("EARS_FAKE_MESSAGE_BOXES")
+if boxes:
+    try:
+        with open(boxes) as f:
+            have = f.read().split()
+    except FileNotFoundError:
+        have = []
+    if argv[:1] == ["path"]:
+        sys.exit(0 if argv[1] in have else 2)
+    if argv[:2] == ["setup", "--box"]:
+        if not os.environ.get("EARS_FAKE_MESSAGE_NO_SETUP"):
+            with open(boxes, "a") as f:
+                f.write(argv[2] + "\n")
+        sys.exit(4)
+    if argv[1].startswith("calls+") and "calls" not in have:
+        answer({"sent": "no", "kind": "undeliverable", "message": f"no mailbox row delivers {argv[1]}"}, 3)
 if argv[:1] != ["send"] or len(argv) < 2:
     answer({"sent": "no", "kind": "usage", "message": f"not a send: {argv!r}"}, 2)
 to = argv[1]
+if to in os.environ.get("EARS_FAKE_MESSAGE_UNDELIVERABLE", "").split(","):
+    answer({"sent": "no", "kind": "undeliverable", "message": f"no mailbox row delivers {to}"}, 3)
 subject = argv[argv.index("-s") + 1] if "-s" in argv else None
 if subject is None:
     answer({"sent": "no", "kind": "usage", "message": "-s SUBJECT is required"}, 2)

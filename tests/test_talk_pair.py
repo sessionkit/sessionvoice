@@ -88,6 +88,7 @@ def no_cookie(resp, status=403):
 
 # -- the cookie, exactly -------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_loopback_pairing_sets_the_exact_cookie_with_no_secure(talk, room):
     port = talk()
     status, pairs, body, closed = post(port, token=room)
@@ -99,6 +100,7 @@ def test_loopback_pairing_sets_the_exact_cookie_with_no_secure(talk, room):
     assert header(pairs, "content-length") == []          # a 204 carries no Content-Length (RFC 9110 8.6)
 
 
+@pytest.mark.needs_localhost
 def test_a_same_origin_http_post_gets_no_secure(talk, room):
     port = talk()
     _, pairs, _, _ = post(port, token=room, headers=[("Origin", f"http://127.0.0.1:{port}")])
@@ -106,6 +108,7 @@ def test_a_same_origin_http_post_gets_no_secure(talk, room):
         f"talk_token={room}; Max-Age=34560000; HttpOnly; SameSite=Strict"]
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("origin", [f"https://{TS}", f"HTTPS://{TS}", f"https://{TS}/"])
 def test_an_https_origin_gets_secure(talk, room, origin):
     port = talk(allow={TS})
@@ -115,6 +118,7 @@ def test_an_https_origin_gets_secure(talk, room, origin):
         f"talk_token={room}; Max-Age=34560000; HttpOnly; SameSite=Strict; Secure"]
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ["/pair", "/talk/pair"])
 def test_never_a_path_or_a_domain(talk, room, path):
     port = talk(allow={TS})
@@ -125,6 +129,7 @@ def test_never_a_path_or_a_domain(talk, room, path):
         assert "path" not in attrs and "domain" not in attrs
 
 
+@pytest.mark.needs_localhost
 def test_the_cookie_pairs_the_browser(talk, room):
     """GET pair with the cookie the POST returned: 204. Without it: the gate's 403."""
     port = talk()
@@ -141,6 +146,7 @@ def test_the_cookie_pairs_the_browser(talk, room):
 
 # -- refused: no Set-Cookie ----------------------------------------------------
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("token", [None, "", "wrong", "{short}", "{token}x", "{token} x", "Bearer {token}"])
 def test_a_wrong_or_missing_header_is_refused(talk, room, token):
     port = talk()
@@ -149,12 +155,14 @@ def test_a_wrong_or_missing_header_is_refused(talk, room, token):
     assert body == b'talk: the pairing token does not match (run "talk pair" on the host)\n'
 
 
+@pytest.mark.needs_localhost
 def test_two_token_headers_are_refused(talk, room):
     port = talk()
     no_cookie(post(port, token=room, headers=[("X-Talk-Token", room)]))
     no_cookie(post(port, token="wrong", headers=[("X-Talk-Token", room)]))
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("where", ["body", "query", "cookie"])
 def test_the_token_anywhere_but_the_header_is_refused(talk, room, where):
     port = talk()
@@ -168,6 +176,7 @@ def test_the_token_anywhere_but_the_header_is_refused(talk, room, where):
     no_cookie(resp)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("origin", ["https://attacker.example", "http://attacker.example:1", "null",
                                     f"https://{TS}.attacker.example"])
 def test_a_foreign_origin_is_refused_by_the_host_check(talk, room, origin):
@@ -176,6 +185,7 @@ def test_a_foreign_origin_is_refused_by_the_host_check(talk, room, origin):
     assert body.startswith(b"talk: Origin ") and b"--allow-host" in body
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("host", ["attacker.example", "attacker.example:{port}", "127.0.0.1:1"])
 def test_a_foreign_host_is_refused_by_the_host_check(talk, room, host):
     port = talk()
@@ -183,6 +193,7 @@ def test_a_foreign_host_is_refused_by_the_host_check(talk, room, host):
     assert body.startswith(b"talk: Host ") and b"--allow-host" in body
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("path", ["/", "/index.html", "/manifest.json", "/events", "/avatar/ivy", "/nope",
                                   "/pair/", "/pairing", "/talk"])
 def test_post_to_any_other_path_is_a_404_with_no_cookie(talk, room, path):
@@ -190,6 +201,7 @@ def test_post_to_any_other_path_is_a_404_with_no_cookie(talk, room, path):
     no_cookie(post(port, path=path, token=room), status=404)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("host", ["localhost:{port}", "LOCALHOST:{port}", "localhost.:{port}"])
 def test_localhost_pairing_is_refused_naming_127(talk, room, host):
     """T7b: a cookie set at localhost goes to whatever answers localhost, which may be another
@@ -200,6 +212,7 @@ def test_localhost_pairing_is_refused_naming_127(talk, room, host):
                     f"(open http://127.0.0.1:{port}/ and pair there)\n").encode()
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("name", ["foo.localhost", "a.b.LOCALHOST", "talk.localhost."])
 def test_a_localhost_subdomain_pairing_is_refused(talk, room, name):
     """*.localhost goes to loopback, [::1] included (RFC 6761 6.3), so it is T7b like localhost
@@ -210,12 +223,14 @@ def test_a_localhost_subdomain_pairing_is_refused(talk, room, name):
                     f"(open http://127.0.0.1:{port}/ and pair there)\n").encode()
 
 
+@pytest.mark.needs_localhost
 def test_a_name_that_merely_contains_localhost_still_pairs(talk, room):
     port = talk(allow={"localhostx.example"})
     status, pairs, _, _ = post(port, host="localhostx.example", token=room)
     assert status == 204 and header(pairs, "set-cookie")
 
 
+@pytest.mark.needs_localhost
 def test_localhost_still_serves_the_page(talk, room):
     """The refusal is pairing's only: GET at localhost is EARS-336's, unchanged."""
     port = talk()
@@ -224,6 +239,7 @@ def test_localhost_still_serves_the_page(talk, room):
 
 # -- the token file at run time --------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_a_rotated_token_pairs_and_the_old_one_does_not(talk, room):
     port = talk()
     token_store.rotate()
@@ -233,6 +249,7 @@ def test_a_rotated_token_pairs_and_the_old_one_does_not(talk, room):
     assert status == 204 and header(pairs, "set-cookie")[0].startswith(f"talk_token={new};")
 
 
+@pytest.mark.needs_localhost
 def test_a_deleted_token_pairs_nothing_and_is_not_remade(talk, room, capsys):
     port = talk()
     os.unlink(token_store.path())
@@ -245,6 +262,7 @@ def test_a_deleted_token_pairs_nothing_and_is_not_remade(talk, room, capsys):
 
 # -- no body read; the connection is closed ------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_no_body_is_read_and_the_connection_closes(talk, room):
     """A body and a pipelined second request after it: one answer, then EOF. The body is
     never parsed as a request, and the second request is never served."""
@@ -256,6 +274,7 @@ def test_no_body_is_read_and_the_connection_closes(talk, room):
     assert len(header(pairs, "set-cookie")) == 1
 
 
+@pytest.mark.needs_localhost
 def test_other_methods_are_unchanged(talk, room):
     port = talk()
     for method in ("PUT", "DELETE", "HEAD"):
@@ -268,6 +287,7 @@ def test_other_methods_are_unchanged(talk, room):
 
 # -- never the token in stderr ---------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_the_token_never_reaches_stderr(talk, room, capsys):
     port = talk(allow={TS})
     post(port, token=room)

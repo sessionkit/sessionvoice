@@ -82,7 +82,7 @@ def test_the_same_line_unsigned_is_refused_and_noticed(d, tmp_path):
     (row,) = [r for r in rows if r["kind"] == "said" and r.get("mail_id") == "<a@test>"]
     assert row["reason"] == "untrusted"
     assert row["detail"] == "To calls+ivy-1317 needs a signed or local line (unsigned)"
-    assert row["notice"].startswith("sent ivy@") or row["notice"].startswith("none:"), row["notice"]
+    assert row["notice"].startswith(("pending ivy@", "none:")), row["notice"]
 
 
 def test_the_original_to_wins_for_a_subscriber_copy(d, signed):

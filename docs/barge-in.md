@@ -24,6 +24,14 @@ should not cut it. The knobs for that are under "Tuning against road noise".
    `shush`, `quiet`, `enough`, `interrupt(s/ing/ed)` (`hold.STOP_ASKS`).
    Only words they said after the line began count, and only if the ears wrote
    them within 4 s of the audio (`hold.barge`).
+   On a call that sends the line back (a loudspeaker, a car), a word misheard
+   in it is a new word. So once 3 of the line's own content words have been heard
+   back, words cut it only when the new ones outnumber those, and on the call's
+   next 3 lines they do not cut at all. A stop word still does, unless the line
+   is coming back like that and it is a word just spoken or one letter from it
+   ("old", heard as "hold"). Three lines
+   that do not come back and the call is as before (`hold.call_echoes`). The
+   barge log says `verdict: echo` for a cut held back this way.
 3. **Flush.** Every line queued before their words is dropped too, because it
    is stale now. Music is never dropped (`player._handle_stop`).
 4. **Hold the rest.** The unsaid rest is queued again from the start of the
@@ -96,6 +104,41 @@ The device kind changes only these steps:
   flushes the queue (`_handle_stop`) and queues the replay (`_resume`).
 - `hold.check` holds the replay and expires it.
 
+## Scopes
+
+`mouth barge`, `mouth duck` and `mouth flow` each take a scope: the host (no
+flag), one output (`--device NAME`) or one call (`--call call:N`). A line reads
+the call's scope first (when its device is `call:N`), then its device's, then
+the host's, before the user's settings.
+
+- **host**: the default; lasts the `--for` time (1 h; flow 2 h).
+- **device**: one output, named as `mouth status` lists it (any case); lasts the
+  `--for` time.
+- **call**: lasts until the call ends; `--for` is optional.
+
+The order, for barge:
+
+    per-line --barge-words/--no-barge > mouth flow on (call > device > host) > the mouth barge override (call > device > host) > standing route values (mouth.json devices.<who>.routes) > standing device values (mouth.json devices) > the user's barge_* settings > $MOUTH_BARGE_WORDS (N only) > built-in
+
+Every value in the readout names the scope that answered (`words_scope` and
+the like: `line`, `call`, `device`, `host`, `setting` or `default`).
+
+    mouth barge off --call call:3            no word-count cuts on call 3, until it ends
+    mouth barge off --device B1 --for 1h     the same on output B1, for an hour
+
+**Routes.** A call's bot may report how the call is heard: `headphones` or
+`speaker`. Values under `devices.<who>.routes.<route>` in mouth.json (the same
+`barge_words`, `barge_duck_level`, `barge_duck_max_s`) then apply to that call,
+above the device's standing values and below the override (`words_scope` is
+`route`). Write one with `mouth barge off --device ipad --route speaker
+--standing`; preview with `mouth barge --call call:3 --route speaker --json`,
+which writes nothing. This waits on sessionphone sending `routes` in its probe
+reply: until it does, no call has a route and nothing changes.
+A route's key is the bot's `who` (`agent` or `agent/profile`), not a device
+name. A device that is absent can still take a standing value. A bot slow to
+answer reads as ended in a readout. A timed route scope waits on the phone app
+sending routes; until then a route takes only the what-if and `--standing`.
+
 ## Tuning against road noise
 
 **No detector threshold can fix noise.** Silero scores road noise 0.95-0.98,
@@ -165,12 +208,15 @@ To make it permanent, put `"barge_words": 3` in the settings file.
 ## Go deeper
 
 - [mouth.md][mouth]: the mouth, its queue, devices and voice.
+- [corollary-discharge.md][corollary]: how the line's own echo is told
+  from the user's words, here and in the ears.
 - [troubleshooting.md][trouble]: when a line chops for other reasons.
 - [architecture.md][arch]: how the room ear, the call ear and the mouth fit
   together.
 - [events.md][events]: the `vad`, `partial`, `saying` and `said` rows.
 
 [mouth]: mouth.md
+[corollary]: corollary-discharge.md
 [trouble]: troubleshooting.md
 [arch]: architecture.md
 [events]: events.md

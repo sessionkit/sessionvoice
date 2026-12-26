@@ -154,8 +154,12 @@ def run_inner(tmp_path: Path, *names: str) -> dict[str, tuple[str, str]]:
     xml = tmp_path / "junit.xml"
     env = {**os.environ, "PATH": str(bare), "HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
     args = [f"{inner}::{n}" for n in names] or [str(inner)]
+    # --confcutdir: INNER is outside the rootdir, so without it the child collects a Dir for
+    # every ancestor of tmp_path and lists each one (/private, /private/tmp, ...); the
+    # worker fence refuses that listing, and the child found no collectors (exit 4).
     out = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rA", "--tb=short", "-p", "no:cacheprovider",
                           "-p", "tests.conftest", "--rootdir", str(ROOT), "-c", str(ROOT / "pyproject.toml"),
+                          "--confcutdir", str(tmp_path),
                           f"--junitxml={xml}", child_pytest.basetemp(tmp_path), *args],
                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=300)
     assert out.returncode in (0, 1) and xml.exists(), out.stdout[-3000:] + out.stderr[-2000:]

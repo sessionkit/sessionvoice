@@ -15,6 +15,11 @@
 # - torch: the speech venv's pin, so uv's cache can share it.
 # - soundfile: writes the FLAC outputs (its wheel bundles libsndfile). run.py does the I/O
 #   itself: no ffmpeg, no torchaudio, no demucs CLI.
+# - beat-this 1.1.0 (CPJKU, ISMIR 2024): `mouth beats` finds a song's beats and downbeats with
+#   it (beats_run.py). It brings torchaudio (its mel spectrogram), soxr and
+#   rotary-embedding-torch: about 4 MB beside torch. Its checkpoint is fetched by the install,
+#   as the Demucs model is, never at run time.
+beat-this==1.1.0
 demucs==4.1.0
 torch==2.14.1
 numpy

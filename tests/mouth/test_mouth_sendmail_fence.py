@@ -33,6 +33,7 @@ import pytest
 from mouth import notice
 from tests import env_fence
 from ears import envnames
+from test_mouth_notice import dropped_now
 
 FAKE = Path(__file__).parent / "fixtures" / "fake_sendmail.py"
 STUB = " ".join(shlex.quote(x) for x in (sys.executable, str(FAKE)))
@@ -128,7 +129,8 @@ def test_a_rig_may_still_name_its_own_command(tmp_path):
         print(notice.dropped(ITEM, CUT))
     """)
     assert p.returncode == 0, p.stderr
-    assert p.stdout.strip() == f"sent ivy@{notice._host()}"
+    # queued, and sent before the process left
+    assert p.stdout.strip() == f"pending ivy@{notice._host()}"
     assert len(_sent(tmp_path)) == 1
 
 
@@ -178,7 +180,8 @@ def test_the_service_entry_points_still_use_the_default(tmp_path, argv):
             assert not e.code, e.code
     """)
     assert p.returncode == 0, p.stderr
-    assert p.stdout.strip().splitlines()[0] == f"sent ivy@{notice._host()}", p.stdout + p.stderr
+    # queued, and sent before the process left
+    assert p.stdout.strip().splitlines()[0] == f"pending ivy@{notice._host()}", p.stdout + p.stderr
     sent = _sent(tmp_path)
     assert len(sent) == 1 and sent[0][:2] == ["send", f"ivy@{notice._host()}"]
 
@@ -212,7 +215,7 @@ def test_in_process_the_default_is_fenced_until_marked(monkeypatch, heard_box):
     fenced = notice.dropped(item, {"reason": "error", "cut": True})
     assert fenced.startswith("failed: message send fenced: not the mouth service")
     notice.mark_service("mouth serve")
-    assert notice.dropped(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
+    assert dropped_now(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
 
 
 def test_an_empty_send_variable_is_unset(monkeypatch, heard_box):
@@ -242,7 +245,7 @@ def test_the_default_is_message_on_path_resolved_to_an_absolute_path(monkeypatch
     real = subprocess.run
     monkeypatch.setattr(notice.subprocess, "run", lambda argv, *a, **k: ran.append(argv) or real(argv, *a, **k))
     item = {"utt": "u1", "text": "x", "notice_to": "ivy@" + notice._host()}
-    assert notice.dropped(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
+    assert dropped_now(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
     assert ran[0][0] == str(exe) and os.path.isabs(ran[0][0])
     assert ran[0][1:3] == ["send", f"ivy@{notice._host()}"]
 
@@ -266,7 +269,7 @@ def test_the_default_is_found_where_uv_installs_it_under_a_launchd_path(monkeypa
     real = subprocess.run
     monkeypatch.setattr(notice.subprocess, "run", lambda argv, *a, **k: ran.append(argv) or real(argv, *a, **k))
     item = {"utt": "u1", "text": "x", "notice_to": "ivy@" + notice._host()}
-    assert notice.dropped(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
+    assert dropped_now(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
     assert ran[0][0] == str(home / ".local/bin/message")
 
 
@@ -300,6 +303,7 @@ WRITERS = {
     ("mouth/player.py", "_said"): "the player (via the rows below)",
     ("mouth/player.py", "said_unplayed"): "the player (via the rows below)",
     ("mouth/player.py", "said_not_opened"): "the player (via play_one and the bed's _play)",
+    ("mouth/player.py", "_said_missed"): "the player (via play_one: an --at line missed)",
     ("mouth/player.py", "play_one"): "the player: serve",
     ("mouth/player.py", "_next"): "the player: serve",
     ("mouth/player.py", "_handle_stop"): "the player: serve",

@@ -222,7 +222,8 @@ def test_dropped_on_an_alert_item_is_quiet_and_the_fake_sendmail_is_never_called
     assert sends(caller) == []
     # the control: the same line, not an alert line, is mailed to its session's box
     plain = {k: v for k, v in item.items() if k != "alert"}
-    assert notice.dropped(plain, CUT) == f"sent s-test@{HOST}"
+    assert notice.dropped(plain, CUT) == f"pending s-test@{HOST}"
+    assert notice.drain(60)
     assert len(sends(caller)) == 1
 
 
@@ -231,7 +232,7 @@ def test_only_a_true_alert_counts(caller):
     mkbox(caller, "s-test")
     item = {"utt": "a1e470000002", "text": TEXT, "session": "s-test", "agent": "ivy",
             "alert": "yes", "requested_t": time.time()}
-    assert notice.dropped(item, CUT) == f"sent s-test@{HOST}"
+    assert notice.dropped(item, CUT) == f"pending s-test@{HOST}"
     assert player._common(item)["alert"] is None         # dropped from the row, as None is
 
 

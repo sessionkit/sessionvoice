@@ -454,7 +454,8 @@ def for_line(item: dict, backend_name: str, sample_rate: int, d: Optional[Path] 
     try:
         if item.get("again_of") and item.get("file"):   # the kept WAV, not a re-synthesis
             backend_name = item.get("backend_asked") or backend_name
-        if _voices.played_file(item) or backend_name in _audio.NOT_KEPT_BACKENDS:
+        if (_voices.played_file(item) or item.get("cue")
+                or backend_name in _audio.NOT_KEPT_BACKENDS):   # a cue's WAV is made level
             return None, None
         voice = item.get("voice")
         if settings_path(voice, d) is None:

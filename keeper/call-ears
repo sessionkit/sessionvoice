@@ -101,26 +101,62 @@ def socks():
     return phone_roots.bot_socks("call-ears.sock")
 
 
+def ask(path):
+    """The calls the bot on PATH says are live. Empty when no bot is there: the socket is absent, or
+    refuses. None when a bot is there and gives no answer: a timeout, a close, or a reply that
+    names no calls (its own "bad header", when it read ours too late)."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.settimeout(1.0)
+        s.connect(path)
+        s.sendall(b'{"probe": true}\n')
+        buf = b""
+        while b"\n" not in buf:
+            c = s.recv(4096)
+            if not c:
+                break
+            buf += c
+        return {int(n) for n in json.loads(buf.split(b"\n")[0])["calls"]}
+    except (FileNotFoundError, ConnectionRefusedError):
+        return set()
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    finally:
+        s.close()
+
+
+# Each bot's calls at its last answer, by socket; and since when a bot has given none.
+answers, silent = {}, {}
+
+
 def live_calls():
-    out = set()
-    for path in socks():
-        try:
-            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            s.settimeout(1.0)
-            s.connect(path)
-            s.sendall(b'{"probe": true}\n')
-            buf = b""
-            while b"\n" not in buf:
-                c = s.recv(4096)
-                if not c:
-                    break
-                buf += c
-            s.close()
-            for n in json.loads(buf.split(b"\n")[0] or b"{}").get("calls") or []:
-                out.add(int(n))
-        except (OSError, ValueError):
+    """Every bot's live calls. A bot that gives no answer keeps the calls it had at its last one.
+    On a busy Mac a bot was silent for seconds; that was read as no call, and the room mic came on
+    in a live call. A bot that hangs for good does not hold its calls for ever: once 100
+    connections wait on it, its socket refuses (asyncio's backlog, about 3 minutes of this)."""
+    paths = socks()
+    for gone in set(answers) - set(paths):
+        answers.pop(gone)
+        if silent.pop(gone, None):
+            say(f"{gone}: the socket is gone, and its calls with it")
+    for path in paths:
+        calls = ask(path)
+        if calls is None:
+            answers.setdefault(path, set())
+            if path not in silent:
+                silent[path] = time.time()
+                say(f"{path}: no answer; its calls stay live: {sorted(answers[path])}")
             continue
-    return out
+        answers[path] = calls
+        if path in silent:
+            say(f"{path}: no answer for {time.time() - silent.pop(path):.0f} s, now its calls are {sorted(calls)}")
+    return set().union(*answers.values())
+
+
+def unanswered():
+    """The live calls that only a silent bot vouches for: no ear can open on them until it answers."""
+    said = [calls for path, calls in answers.items() if path not in silent]
+    return set().union(*answers.values()) - set().union(*said)
 
 
 def publish(calls):
@@ -134,13 +170,16 @@ def publish(calls):
 
 
 def captured():
-    """The calls that already have an ear: a running `... capture --source call:N`."""
+    """The calls that already have an ear: a python that runs ears.listen's or voice_mode.listen's
+    capture with `--source call:N`. A process that only quotes such a line is no ear: taken for
+    one, it left its call with none."""
     try:
         out = subprocess.run(["ps", "-axww", "-o", "args="], capture_output=True, text=True).stdout
     except OSError:
         return set()
-    return {int(m.group(1)) for line in out.splitlines() if " capture " in line
-            for m in [re.search(r"--source call:(\d+)", line)] if m}
+    ear = re.compile(rf"(?:\S*[Pp]ython[0-9.]*|{re.escape(PY)}) -m (?:ears|voice_mode)\.listen capture "
+                     r"(?:.* )?--source call:(\d+)(?: |$)")
+    return {int(m.group(1)) for m in map(ear.match, out.splitlines()) if m}
 
 
 def start(call):
@@ -162,10 +201,11 @@ def main():
     skip = live & captured()            # their ear is running: leave it be
     say(f"watching {socks()}; live calls that keep their ear: {sorted(skip)}; "
         f"live with none, ear now: {sorted(live - skip)}")
-    ears, tries, retry_at = {}, {}, {}
+    ears, tries, retry_at, wait = {}, {}, {}, set()
     while not STOP.exists():
         now = live_calls()
         publish(now)
+        waited, wait = wait, unanswered()
         for call, p in list(ears.items()):
             if p.poll() is not None:
                 del ears[call]
@@ -174,15 +214,23 @@ def main():
                 # audio for 10 s and gives up (seen on a placed call).
                 # Start it again, a few times, a moment apart.
                 n = tries.get(call, 0)
-                if call in now and n < RETRIES:
+                if call in wait:        # no ear can open on it now: not a try, and not the end
+                    say(f"call {call}: ear down (exit {p.returncode}), its bot gives no answer - again when it does")
+                elif call in now and n < RETRIES:
                     tries[call] = n + 1
                     retry_at[call] = time.time() + RETRY_WAIT
                     say(f"call {call}: ear down (exit {p.returncode}) while the call is live - retry {n + 1}/{RETRIES}")
                 else:
                     say(f"call {call}: ear down (exit {p.returncode})")
                     skip.add(call)      # the call is over, or retries are spent
-        for call in sorted(now - skip - set(ears)):
-            if time.time() >= retry_at.get(call, 0):
+        # The calls to look at for an ear: those not left be, and those whose bot has just answered
+        # after a silence, for an ear that was left be can have died of it. One that has an ear keeps it.
+        due = {call for call in now - wait - set(ears)
+               if (call in waited or call not in skip) and time.time() >= retry_at.get(call, 0)}
+        if due:
+            have = due & captured()
+            skip = (skip - due) | have
+            for call in sorted(due - have):
                 ears[call] = start(call)
         for gone in set(tries) - now - set(ears):
             tries.pop(gone, None)

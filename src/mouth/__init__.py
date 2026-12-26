@@ -72,8 +72,18 @@ def _player_running(d: Path) -> bool:
 
 def ensure_player(d: Optional[Path] = None) -> bool:
     """Start a player unless one holds the lock. True if one was started. Its stdout and
-    stderr go to ``player.log`` in the voice log folder (``ears.home.log_dir``)."""
+    stderr go to ``player.log`` in the voice log folder (``ears.home.log_dir``).
+
+    None is started when this user's mouth is another's (``remote.mail_to``), or
+    ``mail_to`` is set to what is no address."""
+    from . import remote
+
     d = d or mouth_dir()
+    try:
+        if remote.mail_to(d):
+            return False
+    except ValueError:
+        return False
     d.mkdir(parents=True, exist_ok=True)
     if _player_running(d):
         return False
@@ -217,6 +227,14 @@ def say(text: str, *, voice: Optional[str] = None, speed: Optional[float] = None
     deadline, and the decision's lines go to stderr, never spoken. An
     ``--instrumental`` that cannot be met is refused, before anything is written.
 
+    A spoken line's sender is told how it played, with its ``flow`` record, when
+    ``$MOUTH_FLOW_NOTICE`` (the caller's, now), the caller's cascade or the host file
+    turns ``flow_notice`` on (``voices.flow_notice_setting``); it is off by default.
+    Only an ``on`` rides, as ``flow_notice``/``flow_notice_from``. A resume, a
+    say-again replay and an alert line read none. A call that passes every flag the
+    cascade serves reads no cascade (as for the voice), so only the variable and the
+    host file can turn it on there.
+
     ``barge_words``: this line's own barge count, the model's
     layer (``mouth say --barge-words N|off``, ``--no-barge``): a whole number of
     1 or more, or ``off`` (no cut on a word count; the user's voice still ducks it and
@@ -255,6 +273,11 @@ def say(text: str, *, voice: Optional[str] = None, speed: Optional[float] = None
     refused for length. It rides the line as ``alert: true``, onto its saying
     and said rows, and no drop notice is ever mailed about it
     (``notice._decide``).
+
+    With ``mail_to`` set (``remote.mail_to``: this user's mouth is another's), the line
+    is mailed there and returned with ``mail_id`` and ``mailed_to``: nothing is dropped
+    or played here. ``wait``, ``log_dir``, a played file or cue, and a resume or
+    say-again are refused; a send that fails is a ValueError.
     """
     priority = _priority(priority)
     if alert:
@@ -298,6 +321,17 @@ def say(text: str, *, voice: Optional[str] = None, speed: Optional[float] = None
     from . import reply
 
     rid = reply.norm_id(in_reply_to) if in_reply_to is not None else None
+    from . import remote
+
+    addr = remote.mail_to(d)   # another user's mouth: refused here, before anything is written
+    if addr:
+        for refused, what in ((wait, "--wait"), (log_dir is not None, "--log-dir"),
+                              (backend == "file", "a play or a cue"),
+                              ((extra or {}).get("resume_of") or (extra or {}).get("again_of"),
+                               "a resume or a say-again")):
+            if refused:
+                raise ValueError(f"mouth: {what} needs the mouth on this user; "
+                                 f"this user's mouth is {addr}")
     device, device_from = resolve_device(device, "flag", d)
     if not text.strip():
         raise ValueError("mouth: nothing to say")
@@ -305,10 +339,13 @@ def say(text: str, *, voice: Optional[str] = None, speed: Optional[float] = None
     if rid:  # the parent is read before anything is written; never an error
         parent = reply.find_parent(rid)
         hdrs = reply.reply_headers(rid, parent)
-    d.mkdir(parents=True, exist_ok=True)
+    if not addr:
+        d.mkdir(parents=True, exist_ok=True)
     now = time.time()
     sid = None if alert else heard.caller_session()   # an alert line names no caller
-    is_file = backend == "file"
+    # a cue (mouth.cues) plays a WAV but is a line: a line's volume, no bed duck setting
+    # (it dips the music as a line does), no split
+    is_file = backend == "file" and not (extra or {}).get("cue")
     # ONE `session settings` run serves the voice, the level and the duck
     # A resume (the player's own, ``resume_of``) reads none: the player's session is
     # whoever spawned it, and the cut line carries what its caller answered.
@@ -327,12 +364,14 @@ def say(text: str, *, voice: Optional[str] = None, speed: Optional[float] = None
         if limit and len(text) > limit:
             raise ValueError(f"mouth: over {limit} characters: split it, or mail it (or --long)")
     level, level_from = _voices.volume_setting(file=is_file, flag=volume, cascaded=cascaded, d=d)
+    spoken_by, voice_from = ((voice, "flag") if voice
+                             else default_voice(d, sid, cascaded, caller=not hosts))
     item = {
         "utt": uuid.uuid4().hex[:12],
         "text": text,
         # the caller's cascade and env; a resume is the player's own, so
         # it takes the box's order: the player's env never beats the host file
-        "voice": voice or default_voice(d, sid, cascaded, caller=not hosts)[0],
+        "voice": spoken_by,
         "speed": speed,
         "backend": backend or envnames.get("MOUTH_BACKEND") or "auto",
         "device": device,
@@ -376,6 +415,11 @@ def say(text: str, *, voice: Optional[str] = None, speed: Optional[float] = None
     if barge_words is not None and not is_file:   # the line's own: the model's layer
         item.setdefault("barge_words", barge_words)
         item.setdefault("barge_words_from", "flag")
+    if not is_file and not hosts:   # the caller's flow notice: it rides only when on
+        on, src = _voices.flow_notice_setting(cascaded=cascaded, d=d)
+        if on:
+            item.setdefault("flow_notice", True)
+            item.setdefault("flow_notice_from", src)
     if is_file and "duck" not in item:
         dk = _voices.duck_setting(on=duck, level=duck_level, cascaded=cascaded, d=d,
                                   none_if_builtin=True)
@@ -407,6 +451,10 @@ def say(text: str, *, voice: Optional[str] = None, speed: Optional[float] = None
             item.pop(k, None)
         item.update({k: hdrs[h] for k, h in REPLY.items() if h in hdrs},
                     _parent_found=parent is not None)
+    if addr:
+        return remote.send(addr, item, voice_asked=voice_from != "builtin",
+                           device_asked=device_from == "flag", backend_asked=bool(backend),
+                           in_reply_to=rid, call_id=hdrs.get("Call-ID") if rid else None)
     from . import maillog
 
     item["mail_log"] = maillog.box_from_env()
@@ -582,7 +630,7 @@ def _fetched(url: str, d: Optional[Path]) -> Path:
 
 def play(source: str, *, start: Optional[float] = None, end: Optional[float] = None,
          extra_tag: Optional[dict] = None, instrumental: Optional[bool] = None,
-         stem=None, queue: Optional[str] = None, **kw) -> dict:
+         stem=None, queue: Optional[str] = None, ticks: Optional[str] = None, **kw) -> dict:
     """Queue a sound file (or ``start``..``end`` seconds of it). Same queue, stop, log.
 
     ``source`` is a path, or a URL (``mouth.fetch.classify``):
@@ -624,14 +672,19 @@ def play(source: str, *, start: Optional[float] = None, end: Optional[float] = N
     ``instrumental``: True or False is this play's own answer to whether it plays
     the file's instrumental (``--instrumental``/``--no-instrumental``); None reads
     the setting's layers (``say``). With no instrumental yet, a play of a song may
-    start its split and wait for it in the queue (``mouth.autosplit``)."""
+    start its split and wait for it in the queue (``mouth.autosplit``).
+
+    ``ticks``: ``beats`` lays a tick on every beat of the song's beat map over the music
+    as it plays, the bar's one higher; ``ones`` ticks the ones only (``mouth play
+    --ticks``/``--ticks-ones``, :class:`mouth.beats.Ticks`). A song with no map is
+    refused, naming the command that makes one."""
     return play_many([source], start=start, end=end, extra_tag=extra_tag,
-                     instrumental=instrumental, stem=stem, queue=queue, **kw)[0]
+                     instrumental=instrumental, stem=stem, queue=queue, ticks=ticks, **kw)[0]
 
 
 def _prepare(source: str, *, start: Optional[float] = None, end: Optional[float] = None,
              extra_tag: Optional[dict] = None, instrumental: Optional[bool] = None,
-             stem=None, d: Optional[Path] = None) -> tuple[str, dict]:
+             stem=None, ticks: Optional[str] = None, d: Optional[Path] = None) -> tuple[str, dict]:
     """One play's source made ready to drop, before anything is queued: its scheme
     checked, a URL fetched, a URL source registered, its stems checked. Returns
     ``(text, extra)`` for ``say``. Every refusal is a ValueError (:func:`play`)."""
@@ -665,6 +718,15 @@ def _prepare(source: str, *, start: Optional[float] = None, end: Optional[float]
         names = stems.names(stem)
         stems.check(source, names)       # a missing stem: refused with the command that makes it
         extra["stem"] = names
+    if ticks is not None:
+        from . import beats
+
+        if ticks not in beats.TICKS:
+            raise ValueError(f"mouth: --ticks takes {' or '.join(beats.TICKS)}, not {ticks!r}")
+        if beats.read(source, d) is None:
+            raise ValueError(f"mouth: --ticks needs the song's beat map, and it has none: "
+                             f"run `mouth beats {source}`")
+        extra["ticks"] = ticks
     return sound_label(source, start, end), extra
 
 
@@ -756,7 +818,8 @@ def find_matches(matches: Optional[str] = None, *, d: Optional[Path] = None,
 
 def play_many(sources, *, start: Optional[float] = None, end: Optional[float] = None,
               extra_tag: Optional[dict] = None, instrumental: Optional[bool] = None,
-              stem=None, queue: Optional[str] = None, skip=None, **kw) -> list[dict]:
+              stem=None, queue: Optional[str] = None, skip=None, ticks: Optional[str] = None,
+              **kw) -> list[dict]:
     """Queue SOURCES as ONE run, in order, placed by one queue mode; return the
     queued items (each as :func:`play` returns it), in order.
 
@@ -798,7 +861,7 @@ def play_many(sources, *, start: Optional[float] = None, end: Optional[float] = 
     for src in sources:
         try:
             prepared.append(_prepare(src, start=start, end=end, extra_tag=extra_tag,
-                                     instrumental=instrumental, stem=stem, d=d))
+                                     instrumental=instrumental, stem=stem, ticks=ticks, d=d))
         except ValueError as e:
             if skip is None:
                 raise
@@ -823,6 +886,22 @@ def play_many(sources, *, start: Optional[float] = None, end: Optional[float] = 
                        priority=priority, cut_bed=cut if last else None,
                        cascaded=cascaded, **kw))
     return out
+
+
+def cue(sound: str, *, device: Optional[str] = None, volume=None, wait: bool = False,
+        d: Optional[Path] = None, spawn: bool = True) -> dict:
+    """Queue SOUND as a cue (:mod:`mouth.cues`): a shipped cue's name
+    (``clip-write``) or a WAV path, as a LINE in the speech lane, so it plays
+    after the lines queued before it, at a line's volume, and dips the music as
+    a line does. Never a bed (``mouth play``), which mixes at once. No lead, and
+    it expires after ``cue.EXPIRES_S`` unplayed. Returns say()'s item (or, with
+    WAIT, its said record). ValueError when there is no such sound."""
+    from . import cues as _cue
+
+    name, path = _cue.resolve(sound)
+    return say(_cue.label(name), backend="file", device=device, volume=volume, wait=wait,
+               d=d, spawn=spawn, lead_s=0, expires_s=_cue.EXPIRES_S,
+               extra=_cue.item_extra(name, path))
 
 
 #: How long a say-again replay waits for the end of the user's turn before it is dropped.
@@ -1036,6 +1115,7 @@ def retract(utt: str, *, d: Optional[Path] = None) -> dict:
 
 
 def status(d: Optional[Path] = None) -> dict:
+    from . import flowswitch
     d = d or mouth_dir()
     playing = None
     try:
@@ -1059,6 +1139,8 @@ def status(d: Optional[Path] = None) -> dict:
 
     dk = duckswitch.readout(d)
     queued = q.lines()
+    barge = hold.barge_status(d)
+    barge["current"] = hold.barge_current(d)
     return {"dir": str(d), "box": str(q.bx), "player": running,
             "pid": pid, "queued": len(queued), "playing": playing,
             "music": _music(d) if running else [],
@@ -1066,19 +1148,40 @@ def status(d: Optional[Path] = None) -> dict:
             "splits": splitwait.running(d, queued),
             "duck": {k: dk[k] for k in ("effective", "by", "override")},
             # the host's barge policy, each value with its layer and source
-            "barge": hold.barge_status(d),
+            "barge": barge,
+            # `mouth flow on`: barge-in, the ducks and the turn-end hold over music, for a while
+            "flow": flowswitch.shown(d),
             # false: no ffmpeg, so no voice can be measured and levelling is off
-            "level": {"ffmpeg": level.have_ffmpeg()}}
+            "level": {"ffmpeg": level.have_ffmpeg()},
+            # `mouth record`: the live take, or None; this key says the CLI knows record
+            "record": _record_status(d)}
 
 
-def duck_state(d: Optional[Path] = None, now: Optional[float] = None) -> dict:
+def _record_status(d: Path) -> Optional[dict]:
+    from . import record
+
+    return record.shown(d)
+
+
+def flow_state(d: Optional[Path] = None, now: Optional[float] = None,
+               device: Optional[str] = None, live_calls=None) -> dict:
+    """``mouth flow``'s readout: on or off, and while on its ``remaining_s``, ``until``
+    and ``by`` (`flowswitch.shown`)."""
+    from . import flowswitch
+
+    d = d or mouth_dir()
+    return flowswitch.shown_for(d, device, now, live_calls=live_calls)
+
+
+def duck_state(d: Optional[Path] = None, now: Optional[float] = None,
+               device: Optional[str] = None, live_calls=None) -> dict:
     """``mouth duck``'s readout: the duck now and who set
     it, the override and its time left, the setting under it, and each playing
     bed's own answer (a ``--duck``/``--no-duck`` file keeps its argument)."""
     from . import bed, duckswitch
 
     d = d or mouth_dir()
-    out = duckswitch.readout(d, now)
+    out = duckswitch.readout(d, now, device=device, live_calls=live_calls)
     rows = []
     if d.exists() and _player_running(d):     # bed.json outlives a player that died
         for b in bed.read(d):
@@ -1089,7 +1192,8 @@ def duck_state(d: Optional[Path] = None, now: Optional[float] = None) -> dict:
     return out
 
 
-def barge_state(d: Optional[Path] = None, now: Optional[float] = None) -> dict:
+def barge_state(d: Optional[Path] = None, now: Optional[float] = None,
+                device: Optional[str] = None, live_calls=None, route: Optional[str] = None) -> dict:
     """``mouth barge``'s readout: the host's barge
     policy now, each value with its ``from`` and ``by``, and the override with
     its ``remaining_s``: the same as ``mouth status``'s ``barge`` key. A line's
@@ -1097,7 +1201,7 @@ def barge_state(d: Optional[Path] = None, now: Optional[float] = None) -> dict:
     it on ``playing``."""
     from . import hold
 
-    return hold.barge_status(d or mouth_dir(), now)
+    return hold.barge_status(d or mouth_dir(), now, device, live_calls, route)
 
 
 def _music(d: Path) -> list:
@@ -1117,5 +1221,27 @@ def _music(d: Path) -> list:
         if isinstance(dk, dict):
             row["duck"] = {"on": dk.get("on"), "level": dk.get("level")}
         row["ducked"] = bool(b.get("ducked"))   # dipped right now, under a line or the user's voice
+        # the song's clock (song map): song_s at song_s_t, still while held; and now's bar
+        row.update({k: b.get(k) for k in ("song_s", "song_s_t", "held")})
+        nw = _now_row(b, now)
+        if nw is not None:
+            row["now"] = nw
         out.append(row)
     return out
+
+
+def _now_row(b: dict, t: float) -> Optional[dict]:
+    """``now`` for a ``bed.json`` row whose song has a beat map: its bar and beat
+    (:func:`mouth.songmap.now_of`), else None."""
+    from . import beats as _beats
+    from . import songmap
+
+    try:
+        s = songmap.now_s(b, t)
+        song = songmap.song_of(b)
+        if s is None or song is None:
+            return None
+        grid = _beats.read(song)
+        return songmap.now_of(grid, s) if grid is not None else None
+    except Exception:  # noqa: BLE001 - a map that cannot be read never fails status
+        return None

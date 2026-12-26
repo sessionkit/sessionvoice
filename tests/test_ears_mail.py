@@ -194,6 +194,36 @@ def test_keeper_still_tells_when_the_mouth_could_not():
                                          "your line was cut: barge-in", "your line was cut: expired"]
 
 
+def notice_end(sec, utt, outcome, attempts=1):
+    """The mouth's ``event: notice`` row: how a queued cut notice's send ended."""
+    return dict(ts=ts(sec), kind="event", event="notice", source="mouth", utt=utt,
+                outcome=outcome, attempts=attempts)
+
+
+def test_keeper_waits_for_a_pending_notice_and_stands_down_when_it_went():
+    # the mouth's send runs after the said row: the row says pending, and the event row
+    # for the same utt says it reached the sender, so the keeper never tells
+    m = run([said(1, "ivy", "u1", cut=True, reason="barge-in", notice="pending ivy@host2"),
+             notice_end(40, "u1", "sent ivy@host2", attempts=2)])
+    assert m == []
+
+
+def test_keeper_tells_when_a_pending_notice_failed():
+    m = run([said(1, "ivy", "u1", cut=True, reason="barge-in", notice="pending ivy@host2"),
+             said(2, "ivy", "u2", cut=True, reason="stop", notice="pending ivy@host2"),
+             notice_end(40, "u1", "failed: message send timed out after 30.0s", attempts=2),
+             notice_end(41, "u2", "sent ivy@host2")])
+    assert [x["subject"] for x in m] == ["your line was cut: barge-in"]
+    assert json.loads(m[0]["mail"]["body"])["notice"] == \
+        "failed: message send timed out after 30.0s"
+
+
+def test_keeper_does_not_tell_a_pending_notice_before_it_ends():
+    # no event row yet (the send still runs, or the mouth was killed): nothing is told
+    m = run([said(1, "ivy", "u1", cut=True, reason="barge-in", notice="pending ivy@host2")])
+    assert m == []
+
+
 # EARS-204, replayed from Sun 2030-06-09 (seq 415083-415092), in seconds on the
 # replay's clock: Vera's line was queued at 8.0, he began "So the secret word is
 # pajama party." at 15.8, the mouth cut her line for the barge-in at 18.4, and his
@@ -483,6 +513,7 @@ class KodiStub:
 LINE = [saying(1, "ivy", "The side-car is logging.", "f1"), said(3, "ivy", "f1")]
 
 
+@pytest.mark.needs_localhost
 def test_a_film_playing_is_nobodys_reply():
     with KodiStub(1) as k:
         m = run(LINE + [turn(9, "We have just received word that the villain is planning a trap.", seq=60116)],
@@ -493,6 +524,7 @@ def test_a_film_playing_is_nobodys_reply():
                      "media": "kodi playing at 0:12:05"}]
 
 
+@pytest.mark.needs_localhost
 def test_a_named_turn_wakes_through_a_film():
     with KodiStub(1) as k:
         m = run(LINE + [turn(9, "Hey Ivy, pause that.", seq=9)], args=["--kodi", k.url])
@@ -500,6 +532,7 @@ def test_a_named_turn_wakes_through_a_film():
     assert k.asked == 0   # a named turn never asks Kodi
 
 
+@pytest.mark.needs_localhost
 def test_a_named_reply_wakes_through_a_film():
     # EARS-18: a reply by name is a call, and a call never waits on the film
     with KodiStub(1) as k:
@@ -508,12 +541,14 @@ def test_a_named_reply_wakes_through_a_film():
     assert k.asked == 0
 
 
+@pytest.mark.needs_localhost
 def test_a_paused_film_lets_his_reply_through():
     with KodiStub(0) as k:
         m = run(LINE + [turn(9, "Good, leave it running.", seq=9)], args=["--kodi", k.url])
     assert who(m) == [(9, ["ivy"], "ivy=reply")]
 
 
+@pytest.mark.needs_localhost
 def test_the_line_stays_answerable_after_the_film_turn():
     with KodiStub(1, 0) as k:   # the film talks, then he pauses and answers
         m = run(LINE + [turn(9, "Seventeen.", seq=9), turn(20, "Yes, score it later.", seq=20)],
@@ -521,6 +556,7 @@ def test_the_line_stays_answerable_after_the_film_turn():
     assert who(m) == [(20, ["ivy"], "ivy=reply")]
 
 
+@pytest.mark.needs_localhost
 def test_nothing_playing_lets_his_reply_through():
     with KodiStub(None) as k:
         m = run(LINE + [turn(9, "Good.", seq=9)], args=["--kodi", k.url])
@@ -533,6 +569,7 @@ def test_kodi_unreachable_is_todays_behaviour():
     assert '"kodi": "unreachable"' in run.stderr
 
 
+@pytest.mark.needs_localhost
 def test_light_waits_out_a_film_too():
     rules = json.loads(json.dumps(RULES))
     rules["seats"]["vera"]["light"] = 60
@@ -620,6 +657,7 @@ def test_device_echo_of_the_mouth_is_not_his_turn():
                                     "review this afternoon.\n")   # his words only (review S1)
 
 
+@pytest.mark.needs_localhost
 def test_device_a_turn_during_a_film_is_mailed_without_its_reply():
     with KodiStub(1) as k:
         m = dev(LINE + [turn(9, "We have just received word that the villain is planning a trap.", seq=60116)],
@@ -1840,6 +1878,7 @@ def film_of(m):
     return m["mail"]["headers"].get("Ears-Film")
 
 
+@pytest.mark.needs_localhost
 def test_film_marks_an_unaddressed_room_turn_and_asks_kodi_once():
     with KodiStub(1) as k:
         m = dev(LINE + [turn(9, FILM_TURN, seq=60116)], args=("--kodi", k.url))
@@ -1848,6 +1887,7 @@ def test_film_marks_an_unaddressed_room_turn_and_asks_kodi_once():
     assert k.asked == 1                                     # verdicts() asked; the header reused it
 
 
+@pytest.mark.needs_localhost
 def test_film_marks_a_named_room_turn_too():
     # a call still wakes through a film; the turn was heard under it all the same
     with KodiStub(1) as k:
@@ -1857,6 +1897,7 @@ def test_film_marks_a_named_room_turn_too():
     assert k.asked == 1                                     # verdicts() never asked; the header did
 
 
+@pytest.mark.needs_localhost
 def test_film_is_asked_once_when_verdicts_asks_twice():
     # "pardon?" asks about the film for the say-again, then again for the reply: one answer
     with KodiStub(1) as k:
@@ -1868,6 +1909,7 @@ def test_film_is_asked_once_when_verdicts_asks_twice():
     assert k.asked == 1
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("speeds", [(0,), (None,)], ids=["paused", "no-video"])
 def test_film_is_absent_when_no_film_plays(speeds):
     with KodiStub(*speeds) as k:
@@ -1885,6 +1927,7 @@ def test_film_is_absent_without_kodi_or_when_kodi_is_unreachable():
     assert '"kodi": "unreachable"' in run.stderr
 
 
+@pytest.mark.needs_localhost
 def test_film_is_asked_per_turn():
     with KodiStub(1, 0) as k:       # the film talks, then he pauses it and answers
         m = dev(LINE + [turn(9, "Seventeen.", seq=9), turn(20, "Yes, score it later.", seq=20)],
@@ -1893,6 +1936,7 @@ def test_film_is_asked_per_turn():
     assert k.asked == 2
 
 
+@pytest.mark.needs_localhost
 def test_film_is_on_the_room_mail_only():
     # --to seats: the seat's own mail carries no Ears-Film, and a named turn asks Kodi nothing
     with KodiStub(1) as k:
@@ -2033,6 +2077,7 @@ def test_addressed_a_say_again_still_names_its_seat():                          
     assert not [x for x in lines if x.get("skip") == "addressed"]
 
 
+@pytest.mark.needs_localhost
 def test_addressed_a_film_withholds_a_passing_mention():                        # T13
     with KodiStub(1) as k:
         m = dev(LINE + [turn(9, "I think Vera would hate this film.", seq=9)], args=("--kodi", k.url))
@@ -2051,6 +2096,7 @@ def test_addressed_a_film_withholds_a_passing_mention():                        
     assert addressed_of(m) == ["vera@host1"]              # Kodi unreachable: the plain list
 
 
+@pytest.mark.needs_localhost
 def test_addressed_a_film_keeps_everyone():
     with KodiStub(1) as k:
         m = dev(LINE + [turn(9, "Hey everyone, Ivy said the film is long.", seq=9)],

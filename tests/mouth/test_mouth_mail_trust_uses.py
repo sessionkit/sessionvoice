@@ -415,7 +415,7 @@ def test_a_refused_line_is_filed_said_and_noticed(d, tmp_path, monkeypatch):
     row = said(tmp_path)["<1.c@test>"]
     assert row["reason"] == "untrusted" and row["cut"] and row["played_s"] == 0.0
     assert row["detail"] == "X-Mouth-Device call:1317 needs a signed or local line (unsigned)"
-    assert row["notice"].startswith("sent ivy@"), row["notice"]
+    assert row["notice"].startswith("pending ivy@"), row["notice"]   # queued for its sender
 
 
 # -- fail closed: no verifier, the switch, and the real lookup ---------------------------

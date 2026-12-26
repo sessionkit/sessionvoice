@@ -73,6 +73,7 @@ def texts(rows):
     return [r.get("text") for r in rows]
 
 
+@pytest.mark.needs_localhost
 def test_a_row_written_between_backfill_and_tail_is_streamed_once(env, live):
     heard.turn("before")
     with wrap_backfill(lambda: heard.turn("in the window")):
@@ -81,6 +82,7 @@ def test_a_row_written_between_backfill_and_tail_is_streamed_once(env, live):
     assert texts(rows).count("in the window") == 1, f"live rows: {rows}"
 
 
+@pytest.mark.needs_localhost
 def test_the_last_backfilled_row_is_not_streamed_again(env, live):
     heard.turn("one")
     heard.turn("two")
@@ -90,6 +92,7 @@ def test_the_last_backfilled_row_is_not_streamed_again(env, live):
     assert rows == [], f"nothing new was written, yet live sent: {rows}"
 
 
+@pytest.mark.needs_localhost
 def test_a_half_written_line_at_backfill_is_streamed_once_finished(env, live):
     """backfill reads while a writer is mid-line (no newline yet); the writer
     finishes after the read. The row is streamed exactly once, whole."""
@@ -114,6 +117,7 @@ def test_a_half_written_line_at_backfill_is_streamed_once_finished(env, live):
          "text": "half then whole", "source": "mic", "final": True}]
 
 
+@pytest.mark.needs_localhost
 def test_a_day_turn_before_the_tail_opens_starts_the_new_day_at_0(env, live, tmp_path):
     """backfill reads yesterday's log; the day turns before the tail opens. Its
     offset belongs to yesterday's file: today's rows are streamed from byte 0,
@@ -233,6 +237,7 @@ def the_day_turns(port, tmp_path, yesterday_bytes, last_bytes):
     return yesterday, backfilled, rows
 
 
+@pytest.mark.needs_localhost
 def test_a_row_written_to_yesterday_at_the_turn_is_streamed_once(env, live, tmp_path):
     """The writer's last row lands in yesterday's log after the tail's last read
     of it; the day turns before the next. The row is streamed once, before the
@@ -244,6 +249,7 @@ def test_a_row_written_to_yesterday_at_the_turn_is_streamed_once(env, live, tmp_
     assert rows[0]["off"] == os.path.getsize(yesterday)
 
 
+@pytest.mark.needs_localhost
 def test_a_line_half_read_before_the_turn_is_finished_and_streamed(env, live, tmp_path):
     """The tail's first read takes half a line into its buffer (backfill leaves
     it); the writer finishes it at the turn, then starts a row it never ends.
@@ -262,6 +268,7 @@ def test_a_line_half_read_before_the_turn_is_finished_and_streamed(env, live, tm
          "text": "finished at the turn", "source": "mic", "final": True}]
 
 
+@pytest.mark.needs_localhost
 def test_a_turn_with_no_file_for_yesterday_follows_the_new_day(env, live, tmp_path):
     """No log for yesterday when the stream opened (nothing to drain): the turn
     still follows the new day's log from byte 0."""

@@ -208,13 +208,14 @@ OFF_OLD = "VOICEMODE_MOUTH_SESSION_BIN"
 
 
 def _notify_block() -> str:
-    """From the ``${EARS_NOTIFY+set}`` test through the NOTIFY= line, as the keeper has them."""
+    """From notify_ask through the ``${EARS_NOTIFY+set}`` test, as the keeper has them."""
     s = KEEPER.read_text()
-    m = re.search(r'^if \[ -z "\$\{EARS_NOTIFY\+set\}" \]; then\n.*?^fi\n^NOTIFY=[^\n]*\n', s,
+    m = re.search(r'^notify_ask\(\) \{\n.*?^NOTIFY=[^\n]*\n'
+                  r'if \[ -z "\$\{EARS_NOTIFY\+set\}" \]; then\n.*?^fi\n', s,
                   re.DOTALL | re.MULTILINE)
     assert m, "the EARS_NOTIFY block is not found"
     # a few lines, never more: a cut that ran on would run the keeper's own loop
-    assert m.group(0).count("\n") <= 6, m.group(0)
+    assert m.group(0).count("\n") <= 9, m.group(0)
     return m.group(0)
 
 
@@ -250,8 +251,9 @@ def _keeper_env(home, bindirs, reader_on=True, **extra) -> dict:
 
 
 def _notify(env) -> str:
+    # the last line only: a lookup that failed has a log line of its own first
     script = "\n".join([f"PY={shlex.quote(sys.executable)}", _notify_block(), 'echo "N[$NOTIFY]"'])
-    return _bash(script, env)
+    return _bash(script, env).splitlines()[-1]
 
 
 def test_the_block_sits_after_py_and_before_any_use():
@@ -262,7 +264,7 @@ def test_the_block_sits_after_py_and_before_any_use():
     assert s.index('PY="${EARS_PY:-$ROOT/.venv/bin/python}"; MOD="ears.listen"') < block
     assert s.index('[ -x "$PY" ] ||') < block
     assert "$NOTIFY" not in s[:block] and "${NOTIFY" not in s[:block]
-    assert _line("NOTIFY=") == 'NOTIFY="${EARS_NOTIFY:-}"'
+    assert _line("NOTIFY=") == 'NOTIFY="${EARS_NOTIFY:-}"; notify_why=""'
 
 
 def test_unset_takes_the_operator(home, session):
@@ -306,6 +308,68 @@ def test_the_off_switch_mails_nobody(home, session):
     session(CONFIGURED)
     assert _notify(_keeper_env(home, [session.dir], reader_on=False)) == "N[]"
     assert not session.marker.exists()
+
+
+# -- a lookup that failed at the start is asked again when there is a notice to send --------
+
+def _notices(home, session, fake_message, n, **extra):
+    """The keeper's start, then N notices: (its log lines, who each mail went to, lookups)."""
+    bindir, rec = fake_message
+    env = _keeper_env(home, [session.dir, bindir, "/usr/bin", "/bin"], **extra)
+    script = "\n".join(['note() { echo "NOTE $*"; }', _helper(home), _notify_block(), _mail_me()]
+                       + [f'mail_me "ears: DEAF {i}"' for i in range(1, n + 1)])
+    out = _bash(script, env).splitlines()
+    ran = session.dir / "runs"
+    return (out, rec.read_text().splitlines() if rec.exists() else [],
+            ran.read_text().count(".") if ran.exists() else 0)
+
+
+def _fails(session, times, how="exit 3"):
+    """A `session` that fails its first TIMES runs with HOW, then answers."""
+    runs = shlex.quote(str(session.dir / "runs"))
+    session(body=f"printf . >> {runs}\nread -r r < {runs}\n"
+                 f"[ ${{#r}} -gt {times} ] || {{ {how}; exit 3; }}\n"
+                 f"printf '%s\\n' {shlex.quote(json.dumps(CONFIGURED))}")
+
+
+def test_a_lookup_that_failed_is_asked_again_at_each_notice_until_it_answers(
+        home, session, fake_message):
+    _fails(session, 2)
+    out, sent, runs = _notices(home, session, fake_message, 3)
+    assert out[0].endswith("nobody to mail yet: `session operator` exited 3; asked again at each notice")
+    assert out[1:] == ["NOTE not mailed (`session operator` exited 3): ears: DEAF 1"]
+    assert [re.match(r"send (\S+) -s ears: DEAF (\d)", ln).groups() for ln in sent] == [
+        ("you@host.example", "2"), ("you@host.example", "3")]
+    assert runs == 3, "an answer is kept: the third notice asks nobody"
+
+
+def test_a_slow_lookup_is_named_as_slow(home, session, fake_message):
+    _fails(session, 1, how="exec sleep 30")
+    out, sent, runs = _notices(home, session, fake_message, 1)
+    assert "gave no answer in 2 s" in out[0] and len(out) == 1
+    assert len(sent) == 1 and runs == 2
+
+
+@pytest.mark.parametrize("answer", [UNCONFIGURED, ADDR_ONLY], ids=["unconfigured", "addr-only"])
+def test_nobody_configured_is_an_answer_and_is_asked_once(home, session, fake_message, answer):
+    runs = shlex.quote(str(session.dir / "runs"))
+    session(body=f"printf . >> {runs}\nprintf '%s\\n' {shlex.quote(json.dumps(answer))}")
+    out, sent, asked = _notices(home, session, fake_message, 2)
+    assert out == [f"NOTE not mailed (EARS_NOTIFY empty, or unset and no operator configured): ears: DEAF {i}"
+                   for i in (1, 2)]
+    assert (sent, asked) == ([], 1)
+
+
+def test_an_empty_ears_notify_is_never_looked_up(home, session, fake_message):
+    _fails(session, 0)
+    out, sent, asked = _notices(home, session, fake_message, 2, EARS_NOTIFY="")
+    assert len(out) == 2 and (sent, asked) == ([], 0)
+
+
+def test_a_reader_that_does_not_run_is_a_failure_not_an_answer(home):
+    script = "\n".join(["PY=/usr/bin/false", _notify_block(), 'echo "N[$NOTIFY] W[$notify_why]"'])
+    out = _bash(script, _env(home)).splitlines()
+    assert out[-1] == "N[] W[the operator lookup did not run]"
 
 
 def _launch_block() -> str:

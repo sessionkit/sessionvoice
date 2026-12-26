@@ -199,6 +199,11 @@ pair of ears on a Mac (depth in [docs/architecture.md](docs/architecture.md)):
   `ears services install --only speakers`): a side-car tags each heard line
   with who spoke, in `speakers_YYYY-MM-DD.jsonl` beside the heard log, and
   the waiters read it. See [speakers/README.md](speakers/README.md).
+- **Skills** (`skills/`): the plugin's skills for an agent.
+  [skills/sessionvoice](skills/sessionvoice/SKILL.md) is the index to load
+  first: which skill or doc serves each voice ask, and one list of checks
+  that each part is installed (flow is an opt-in extra).
+  [skills/ears](skills/ears/SKILL.md) is how to listen and speak.
 
 ## Configuration
 
@@ -244,7 +249,8 @@ Every log file and what each line means:
 [docs/logs.md](docs/logs.md).
 
 - **Health:** `ears services status` prints one row per launch agent
-  (`running, pid N`, `loaded, not running` or `not installed`; the
+  (`running, pid N`, `loaded, not running`, `not installed`, or
+  `installed, NOT loaded`: launchd does not have the job; the
   `stt` row, the optional `--apple` server, also names what the ears hear
   through), the keeper's `mode` (`input-watch`, or `polling system_profiler` and why),
   the one that serves speech on `127.0.0.1:8890`, and the home in use.
@@ -428,7 +434,8 @@ as its `log` row ([logs](docs/logs.md#the-log-files)). It then:
   which seat it wakes. `--only` without `mail` is never refused for this.
   With no `--agent`, the notices
   go to the operator when `session operator` names one (read at the
-  keeper's start; install names the address), else they are log-only. To
+  keeper's start, and again at each notice while that lookup fails;
+  install names the address), else they are log-only. To
   mail nobody on a host with an operator, set `EARS_NOTIFY=""` (empty) in
   the keeper's environment. See "Operator and privileged seats" below;
 - refuses, before any plist is written, when the settings schemas are
@@ -568,6 +575,30 @@ voices resolve through the mouth's own copy of VoiceMode's resolver
 
 Tests: `make test ARGS=tests/mouth` (see Tests above).
 
+### Cues, and the clipboard's two
+
+`mouth cue SOUND` queues a short sound as a LINE: it plays after the lines
+queued before it, at a line's volume, and dips the music as a line does.
+`mouth play` is different: its file is a bed, which starts at once and
+mixes under the lines, so a played file never waits for the line before
+it. SOUND is a shipped cue (`clip-write`, `clip-read`) or a WAV path. A
+cue expires after 20 s unplayed, is never mailed about, and gets no
+droplet from mouth-sounds.
+
+`mouth hook clipboard` is a PostToolUse hook. After a Bash call that ran
+`pbcopy`, it cues `clip-write`, a bloop gliding down. After one that ran
+`pbpaste`, it cues `clip-read`, gliding up. A command that runs both plays
+the write. A word in quotes, in a comment or in a heredoc body is not a
+command, so it plays nothing. The hook is silent when no player is
+running, and it always exits 0. Opt a seat in beside the heard hook, in
+its `.claude/settings.local.json`, or every seat in
+`~/.claude/settings.json`:
+
+    {"hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [
+      {"type": "command", "command": "mouth hook clipboard", "timeout": 5}]}]}}
+
+`scripts/clip-sounds.py` makes the two WAVs again.
+
 ## Operator and privileged seats
 
 Who the operator is, and which seats are privileged, is one setting on the
@@ -601,9 +632,10 @@ What reads it:
   your mailbox name** with the speaker side-car. Set the key, to `anyone` or to
   names, and it wins.
 - **the keeper's notices** (`EARS_NOTIFY`). Unset, they go to the operator's
-  address when one is configured, read once at the keeper's start. Set but
-  empty (`EARS_NOTIFY=""`) means mail nobody. Set to an address, they go
-  there.
+  address when one is configured, read at the keeper's start and kept. A
+  lookup that failed is not kept: the log says why, and the keeper asks
+  again at each notice until it has an answer. Set but empty
+  (`EARS_NOTIFY=""`) means mail nobody. Set to an address, they go there.
 
 **The fallback.** If nothing is configured, or there is no `session` CLI, or
 it fails, times out or prints something that is not a JSON object, everything

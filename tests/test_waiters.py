@@ -84,15 +84,14 @@ def test_ears_turn_times_out_with_the_partials(tmp_path):
     assert p.returncode == 124 and "Hey Ivy" in p.stdout
 
 
-# -- heard-first --linger: S seconds since he last spoke, not since the arm (a turn
-# can run more than a minute, and --timeout cut a turn mid-flight) --
-def _talk(tmp, linger_flag, n_partials, then_turn):
+# -- heard-first --timeout cuts a turn mid-flight (the waiter keeps no linger) --
+def _talk(tmp, flags, n_partials, then_turn):
     import time
     logs = heard(tmp, [])
     state = tmp / "heard.state"
     state.write_text(json.dumps({"offsets": {str(logs / DAY): 0}}))
     p = subprocess.Popen([sys.executable, str(BIN / "heard-first"), "--rule", "turn", "--state", str(state),
-                          *linger_flag], stdout=subprocess.PIPE, text=True,
+                          *flags], stdout=subprocess.PIPE, text=True,
                          env={"VOICEMODE_BASE_DIR": str(tmp), "PATH": "/usr/bin:/bin", "HOME": str(tmp)})
     with open(logs / DAY, "a") as f:
         for i in range(n_partials):
@@ -106,19 +105,45 @@ def _talk(tmp, linger_flag, n_partials, then_turn):
     return p.returncode, out
 
 
-def test_linger_lets_a_long_turn_finish(tmp_path):
-    code, out = _talk(tmp_path, ["--linger", "2"], 4, True)   # 4 s of talk > 2 s linger
-    assert code == 0 and "the whole long turn" in out
-
-
 def test_timeout_cuts_that_turn(tmp_path):
     code, out = _talk(tmp_path, ["--timeout", "2"], 4, True)  # the old light: gone mid-turn
     assert code == 124
 
 
-def test_linger_ends_in_quiet(tmp_path):
-    code, out = _talk(tmp_path, ["--linger", "1.5"], 0, False)
-    assert code == 124 and '"linger": true' in out
+def test_heard_first_has_no_linger_flag(tmp_path):
+    p = subprocess.run([sys.executable, str(BIN / "heard-first"), "--linger", "5", "--rule", "turn"],
+                       capture_output=True, text=True, timeout=20,
+                       env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)})
+    assert p.returncode == 2 and "--linger" in p.stderr
+
+
+def test_ears_arm_reads_no_linger(tmp_path):
+    import os
+    from tests import plugin_copy
+    plugin = plugin_copy.make(tmp_path)
+    home = tmp_path / "home"; home.mkdir()
+    env = {k: v for k, v in os.environ.items() if k not in plugin_copy.STRIP}
+    env.update(HOME=str(home), XDG_STATE_HOME=str(tmp_path / "state"), PATH=str(Path(sys.executable).parent) + ":/usr/bin:/bin",
+               EARS_LINGER="300", EARS_LIGHT="300")
+    arm = plugin / "skills" / "ears" / "scripts" / "ears-arm"
+    p = subprocess.run(["bash", str(arm), "ivy", "room", "--dry-run"], capture_output=True,
+                       text=True, env=env, timeout=30)
+    assert p.returncode == 0, p.stderr
+    # the old linger also put a bare `--rule turn` in the command; no test on "300":
+    # the state path is under tmp_path, whose number can hold it
+    assert "reply:ivy" in p.stdout and "--linger" not in p.stdout
+    assert "--rule turn " not in p.stdout
+
+
+def test_no_second_number():
+    root = BIN.parent
+    files = [BIN / "heard-first", root / "skills/ears/SKILL.md",
+             *[f for f in (root / "skills/ears/scripts").rglob("*") if f.is_file()]]
+    assert len(files) > 2
+    for f in files:
+        t = f.read_text(errors="ignore")
+        for w in ("EARS_LINGER", "EARS_LIGHT", "--linger"):
+            assert w not in t, f"{w} in {f}"
 
 
 # -- the echo gate (a seat's own line, played on the laptop speakers, once woke it) --

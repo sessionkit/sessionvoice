@@ -10,8 +10,14 @@
       "type": "string"
     },
     "listen": {
-      "title": "Listening",
-      "description": "The room's ear on or off. Off stops the capture; nothing is heard until it is on again. A fresh install writes it off, so nothing is heard until you turn it on; a file with no listen at all is read as on.",
+      "title": "All ears (room and calls)",
+      "description": "Every ear on or off, the room's and each call's. Off: nothing is heard, on a call either, until it is on again. To turn off the room mic alone, use Listening (room mic). A fresh install writes it off, so nothing is heard until you turn it on; a file with no listen at all is read as on.",
+      "type": "boolean",
+      "default": true
+    },
+    "room": {
+      "title": "Listening (room mic)",
+      "description": "The room's ear alone, on or off. Off stops the room mic and keeps it off; a call keeps its ears, so you can still talk, and talk over the agent, on a call. On needs All ears on too. A file with no room at all is read as on.",
       "type": "boolean",
       "default": true
     },

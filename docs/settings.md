@@ -105,7 +105,8 @@ no template, no `ears.d/` folder, and no agent, seat or session layer.
 For these keys the mouth asks the session, seat and agent layers first,
 over its file: `voice`, `volume`, `play_volume`, `music_duck`,
 `music_duck_level`, `music_duck_restore_s`, `normalize`, `normalize_lufs`,
-`lead_s`, `music_instrumental` and `say_max_chars`; for a remote URL,
+`lead_s`, `music_instrumental`, `say_max_chars` and `flow_notice`; for a
+remote URL,
 `play_remote` and `play_cache`; and, for where a `mouth play` goes in the
 queue, `play_queue`, and which match a `mouth play --find` plays,
 `play_find_matches`.
@@ -145,6 +146,11 @@ queue, `play_queue`, and which match a `mouth play --find` plays,
   `$MOUTH_MUSIC_INSTRUMENTAL` comes after the flag and before the session
   layer, read each time a file is played. The player's own environment is
   never read for it.
+- **`flow_notice` has a variable above the layers.** The caller's
+  `$MOUTH_FLOW_NOTICE` comes before the session layer, read each time a
+  line is said. Only an `on` rides on the line, so the player sends the
+  notice for that line alone. A call that passes every flag the layers
+  serve reads no layer, so only the variable and the file reach it there.
 - **The host's own folder is not read.** For values the mouth reads
   `mouth.json` and nothing beside it: no `mouth.d/*.json` and no template.
 - **A lock.** `_locked: ["voice"]` in the host file stops a caller's
@@ -160,7 +166,7 @@ queue, `play_queue`, and which match a `mouth play --find` plays,
   and `--matches` or `--pick`.
 
 Every other key in `mouth.json` comes from the file alone, whatever the
-layers say: `output`, `tts`, `barge_in`, `barge_words`, `barge_duck_level`,
+layers say: `output`, `mail_to`, `realms`, `tts`, `barge_in`, `barge_permit`, `devices`, `barge_words`, `barge_duck_level`,
 `barge_duck_recover_s`, `barge_duck_max_s`, `barge_ignore_words`,
 `resume_answer_words`, `resume_answer_question`, `room_hold`, `hold_max_s`,
 `play_cache_dir`, `play_cache_max_age_s`, `play_finders`,
@@ -173,6 +179,7 @@ The ears' settings: the room's ear and every call's ear.
 | Key | Type | Default | What it does | Read by |
 | --- | --- | --- | --- | --- |
 | `listen` | boolean | `true` | Off stops every ear, the room's and each call's; nothing is heard until it is on again. | the keeper, `bin/call-tap` |
+| `room` | boolean | `true` | Off stops the room's ear alone and starts none; the ears of a call start, run and stop as usual. `listen` off still stops everything, whatever `room` says. | the keeper |
 | `room_on_call` | boolean | `false` | Off: while a call is live the room's ear stops, so the call is the only way in. On: both are heard. | the keeper |
 | `input` | string | `"default"` | `"default"` follows the Mac's default input; an input's exact name pins the ears to it. | the keeper |
 | `final` | object: `url`, `model` | `{"url": "http://127.0.0.1:8890/v1", "model": "mlx-community/parakeet-tdt-0.6b-v3"}` | The engine that writes each kept turn, and the partials unless `partials` says otherwise: an OpenAI-compatible `/v1` URL and its model. Its old name, `stt`, is still read. `EARS_LISTEN_STT_URL` and `EARS_LISTEN_STT_MODEL` win. | every capture, before each chunk |
@@ -185,6 +192,10 @@ The ears' settings: the room's ear and every call's ear.
 | `mail_alert` | `"speak"` or `"off"` | `"speak"` | `speak`: when sending your turns as mail fails `mail_alert_after` times in a row, the turn mailer says so once, out loud, and once more when mail works again. The keeper's notices (mic and capture changes) obey it too, with a count of their own. `off`: each failure is only logged. `EARS_MAIL_ALERT` wins. A value that is not `speak` or `off` is ignored. | the turn mailer and the keeper, at each send |
 | `mail_alert_after` | integer, 1 or more | `3` | How many sends in a row must fail before it is said, counted apart for turns and for the keeper's notices. `EARS_MAIL_ALERT_AFTER` wins. A value that is not valid is ignored. | the turn mailer and the keeper, at each send |
 | `heard_partials_only` | boolean | `false` | On: the heard hook drops each finished turn and shows only the partial preview, the shown events and other seats' said lines, for a seat that gets its turns by mail. `EARS_HEARD_PARTIALS_ONLY` wins, and the hook's `--partials-only` or `--no-partials-only` wins over both. A value that is not `true` or `false` counts as off. | `ears heard hook`, on every run |
+
+A settings screen drawn from the schema offers both switches: "Listening
+(room mic)" writes `room`, and "All ears (room and calls)" writes `listen`.
+The room is heard only while both are on.
 
 `ears recording status` prints what `record`, `record_days` and the two
 notices resolve to, and which layer set each one.
@@ -228,6 +239,8 @@ agent, seat and session layers ([above](#the-mouth-reads-some-keys-from-the-laye
 | --- | --- | --- | --- | --- |
 | `output` | string | none: see [the differences](#where-the-schema-and-the-code-differ) | The output a line plays on when it names none (no `--device`, no mailed device, no `$MOUTH_DEVICE`). `"default"` is the Mac's default output, `"null"` plays nothing; otherwise an output's exact name. Unset, the line plays on the Mac's default output. | no |
 | `voice` | string | `af_sky` | The voice for a line that names none. For a caller's line, `$MOUTH_VOICE` comes after the layers and before the file, unless the file locks `voice`. | yes |
+| `mail_to` | string, one `local@host` address | unset: lines play on your own mouth | Another user's mouth: `mouth say` mails each line there and starts no player here ([mouth.md](mouth.md#another-users-mouth-mail_to)). `$MOUTH_MAIL_TO` wins; set and empty, it switches this off. | no |
+| `realms` | array of domains | unset: no realms | Other domains whose senders may speak, each matched exactly. They are never privileged. `$MOUTH_MAIL_REALMS`, comma-separated, wins; set and empty, it is no realms. | no |
 | `tts` | object: `url`, `model` | `url` `http://127.0.0.1:8890/v1`, `model` `mlx-community/Kokoro-82M-bf16` | The OpenAI-compatible speech server the Kokoro backend speaks through, and its model. A `url` alone still asks for Kokoro. `$MOUTH_KOKORO_URL` and `$MOUTH_KOKORO_MODEL` win, each on its own. Never a key: see [configuration.md][mouth-config]. | no |
 | `volume` | integer, 0-100 | `100` | A spoken line's level, linear (50 is about -6 dB). `mouth say --volume N` wins. | yes |
 | `play_volume` | integer, 0-100 | follows `volume` | A played file's level (`mouth play`). `mouth play --volume N` wins. | yes |
@@ -237,6 +250,7 @@ agent, seat and session layers ([above](#the-mouth-reads-some-keys-from-the-laye
 | `music_duck_level` | integer, 0-100 | `20` | A ducked file's level, as a share of its own. | yes |
 | `music_duck_restore_s` | number, 0 or more | `1.0` | Seconds of quiet before a ducked file comes back up. | yes |
 | `music_instrumental` | boolean | `true` | On: a played file plays its instrumental, the song without its vocals, when one has been made for it. Off: it plays as it is. `$MOUTH_MUSIC_INSTRUMENTAL` wins over it, and `mouth play --instrumental` or `--no-instrumental` wins over both. | yes |
+| `flow_notice` | boolean | `false` | On: after each spoken line plays in full, its sender gets a notice saying how it flowed: the bar and beat it was held for and how long it waited, or why it was spoken at once, or that no music played, with the line's `flow` record. It rides (`Priority: non-urgent`) and goes where a cut line's notice goes. A cut line's notice carries the record too. `$MOUTH_FLOW_NOTICE` wins. For training flow by ear; off, nothing changes. | yes |
 | `play_remote` | boolean | `true` | On: `mouth play` takes an `http://` or `https://` URL, fetches it and plays it. Off: such a URL is refused plainly and nothing plays; a `file://` URL and a path still play. No flag or variable changes it; lock it (`_locked`) and no layer can either. | yes |
 | `play_cache` | boolean | `true` | On: a fetched URL is kept in the play cache, and its second play needs no download. Off: it is fetched for that play only and removed once it has played. | yes |
 | `play_cache_dir` | string, an absolute path or `~/...` | `play-cache` in the mouth's folder (`$MOUTH_DIR`, else `<root>/mouth/`) | Where kept URL plays are stored. A relative path is ignored and the default is used. | no |
@@ -250,6 +264,8 @@ agent, seat and session layers ([above](#the-mouth-reads-some-keys-from-the-laye
 | `barge_duck_level` | integer, 0-100 | `25` | The level a line drops to the moment you start talking over it; `100` turns that off. `mouth barge --duck` wins for a while. | no |
 | `barge_duck_recover_s` | number, 0 or more | `2.5`: see [the differences](#where-the-schema-and-the-code-differ) | How long a ducked line waits, after you stop talking, before it comes back up. | no |
 | `barge_duck_max_s` | number, 0 or more | `4` | The longest a line stays ducked while your voice never pauses. `mouth barge --duck-max` wins for a while. | no |
+| `barge_permit` | `"any"`, `"none"`, or a list of store names | `"any"` | Which seats may make a line harder to cut: `mouth barge`, `duck` and `flow` writes, and a line's `--no-barge` or `--barge-words N` above the scope's N. A refusal exits 3; from a seat without permission the flag on a line is dropped and its said row carries `barge_refused`. You always pass; a flag that makes a line easier to cut always passes. A list names stores, since the plus part of a sender is dropped (`store+seat` reads as `store`). Not a security boundary: a seat can unset its own variables. | no |
+| `devices` | object of objects, keyed by output name | none | Standing values for one output, matched ignoring case: `barge_words`, `barge_duck_level`, `barge_duck_max_s`, `music_duck` and `flow` (only `true`). `mouth barge off --device B1 --standing` writes `"devices": {"B1": {"barge_words": "off"}}`; `mouth barge reset --device B1 --standing` removes it. A device with a value here may be cut by your words whatever `$MOUTH_BARGE_DEVICES` says. They sit below `mouth barge`/`duck`/`flow` for a while and above the host keys. A call never has one. Under a device, `routes` holds `headphones` and `speaker`, each with `barge_words`, `barge_duck_level` and `barge_duck_max_s`, for a call heard that way (`mouth barge off --device ipad --route speaker --standing`). | no |
 | `barge_ignore_words` | list of strings | a built-in list of filler and common words | Words barge-in never counts as yours. An empty list counts every word; deleting the key restores the list. `mouth barge --ignore` adds words for a while. | no |
 | `resume_answer_words` | integer, 1 or more | `2` | How many of your own words answer a cut question, so its rest is not replayed. It wins over `$MOUTH_RESUME_ANSWER_WORDS`. | no |
 | `resume_answer_question` | boolean | `true` | On: only a cut question is dropped once answered. Off: any cut line you answered is dropped. It wins over `$MOUTH_RESUME_ANSWER_QUESTION`. | no |

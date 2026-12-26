@@ -240,9 +240,10 @@ def test_leftovers_of_a_dead_split_are_cleared(rig):
 
 
 @pytest.mark.needs_ffmpeg
+@pytest.mark.needs_host     # the nice itself: the worker fence refuses a priority call
 def test_the_separator_runs_niced_with_the_protocols_arguments(rig):
     song = rig["song"]
-    base = os.nice(0)
+    base = os.getpriority(os.PRIO_PROCESS, 0)
     assert split.split_file(song)[0] == 0
     run = json.loads(rig["runs"]()[0])
     assert run["nice"] == min(19, base + split.NICE)
@@ -254,6 +255,19 @@ def test_the_separator_runs_niced_with_the_protocols_arguments(rig):
     assert argv[argv.index("--model") + 1] == str(separator.model_path())
     assert argv[argv.index("--sha256") + 1] == separator.MODEL.sha256
     assert run["bytes"] == pytest.approx(2.0 * 44100 * 4, rel=0.01)   # s16le, 44.1 kHz, stereo
+
+
+def test_a_refused_nice_still_runs_the_child(monkeypatch):
+    """A sandbox may refuse a priority call (EPERM). The child then runs at its parent's
+    priority: before, the refusal raised in preexec_fn and the split never ran. The
+    patched os.nice is inherited by the fork, where preexec_fn runs."""
+    def refuse(_inc):
+        raise PermissionError(1, "Operation not permitted")
+    monkeypatch.setattr(split.os, "nice", refuse)
+    split._lower()                                  # no raise
+    r = subprocess.run([sys.executable, "-c", "print('ran')"], capture_output=True,
+                       text=True, preexec_fn=split._lower, timeout=30)
+    assert (r.returncode, r.stdout) == (0, "ran\n")
 
 
 @pytest.mark.needs_ffmpeg

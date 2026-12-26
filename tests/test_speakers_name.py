@@ -94,6 +94,7 @@ def check_named(pid, ok, argv, venv):
 
 
 @pytest.mark.parametrize("base", bases())
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_run_sh_names_the_side_car(tmp_path, base):
     """The launchd path: plist -> /bin/bash run.sh, in the foreground (exec)."""
     sp, venv, env = scratch(tmp_path, base)
@@ -110,6 +111,7 @@ def test_run_sh_names_the_side_car(tmp_path, base):
 
 
 @pytest.mark.parametrize("base", bases())
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_run_sh_detach_names_the_side_car(tmp_path, base):
     sp, venv, env = scratch(tmp_path, base)
     p = subprocess.run(["/bin/bash", str(sp / "run.sh"), "--detach"], cwd=sp, env=env,
@@ -124,6 +126,7 @@ def test_run_sh_detach_names_the_side_car(tmp_path, base):
         while ps(pid, "-o", "pid=") and time.time() < t: time.sleep(0.05)
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_run_sh_refreshes_a_stale_copy(tmp_path):
     """A python upgrade leaves the old copy behind (linked to a framework path that is
     gone): run.sh replaces any ears-speakers that differs from the real binary."""
@@ -138,6 +141,27 @@ def test_run_sh_refreshes_a_stale_copy(tmp_path):
         (sp / "STOP").touch()
         p.wait(timeout=30)
     assert p.returncode == 0
+
+
+def test_run_sh_runs_as_python_when_the_copy_does_not_start(tmp_path):
+    """uv's 3.12 wants its libpython in ../lib beside the binary. Where that can't be put,
+    the copy dies at its start, and launchd would restart it for ever: the plain name it is."""
+    base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+    sp, venv, env = scratch(tmp_path, base)
+    links = "@executable_path/../lib/libpython" in subprocess.run(
+        ["otool", "-L", str(base)], capture_output=True, text=True, check=False).stdout
+    (venv / "lib").chmod(0o555)
+    p = subprocess.Popen(["/bin/bash", str(sp / "run.sh")], cwd=sp, env=env, text=True,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        _pid, ok, _argv = wait_pid(sp, p)
+        assert ok == "venv"
+    finally:
+        (sp / "STOP").touch()
+        p.wait(timeout=30)
+        (venv / "lib").chmod(0o755)
+    assert p.returncode == 0
+    assert ("does not start; running as" in p.stderr.read()) == links
 
 
 def test_run_sh_not_a_venv_still_runs_and_says_so(tmp_path):

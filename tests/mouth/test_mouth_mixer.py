@@ -16,13 +16,13 @@ import json
 import os
 import socket
 import struct
-import tempfile
 import threading
 import time
 from datetime import datetime
 
 import numpy as np
 import pytest
+from tests._shorttmp import short_tmp
 
 import mouth
 from mouth import bed, output
@@ -397,7 +397,7 @@ class SegBot:
     """A mouth leg that stamps every connection's header and its end."""
 
     def __init__(self, call=5531):
-        self.dir = tempfile.mkdtemp(prefix="mx-", dir="/tmp")
+        self.dir = short_tmp("mx-")
         self.path = os.path.join(self.dir, "call-mouth.sock")
         self.call = call
         self.conns: list[dict] = []

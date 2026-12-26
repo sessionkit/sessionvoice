@@ -68,7 +68,10 @@ def main() -> int:
     log = os.environ.get("MOUTH_FAKE_SEPARATOR_LOG")
     if log:
         with open(log, "a") as f:
-            f.write(json.dumps({"argv": sys.argv[1:], "pid": os.getpid(), "nice": os.nice(0),
+            # getpriority, not os.nice(0): a sandbox that refuses a priority call refuses
+            # nice(0) too, and reading is all this needs.
+            f.write(json.dumps({"argv": sys.argv[1:], "pid": os.getpid(),
+                                "nice": os.getpriority(os.PRIO_PROCESS, 0),
                                 "bytes": len(raw)}) + "\n")
     if os.environ.get("MOUTH_FAKE_SEPARATOR_SLEEP"):
         time.sleep(float(os.environ["MOUTH_FAKE_SEPARATOR_SLEEP"]))

@@ -83,7 +83,7 @@ def test_readout_with_no_override_is_the_setting(d):
     host(d, music_duck=False)
     assert duckswitch.readout(d, now=T0) == {
         "effective": False, "by": "settings", "override": None,
-        "setting": {"on": False, "from": "settings"}}
+        "setting": {"on": False, "from": "settings"}, "scope": None}
 
 
 def test_readout_shows_remaining_s_then_expired_at(d):
@@ -92,7 +92,7 @@ def test_readout_shows_remaining_s_then_expired_at(d):
     r = duckswitch.readout(d, now=T0 + 6)
     assert r == {"effective": False, "by": "override",
                  "override": {"on": False, "until": local(T0 + 1800), "remaining_s": 1794, "by": "ivy"},
-                 "setting": {"on": True, "from": "settings"}}
+                 "setting": {"on": True, "from": "settings"}, "scope": "host"}
     # a part second left still says a second, never 0 while it is live
     assert duckswitch.readout(d, now=T0 + 1799.5)["override"]["remaining_s"] == 1
     # at until it has run out: the setting answers, the readout says when it ended
@@ -106,7 +106,7 @@ def test_readout_shows_remaining_s_then_expired_at(d):
 def test_t3_duck_off_for_30m_reads_back_and_reset_gives_the_setting_back(d, clock, capsys):
     host(d, music_duck=True)
     assert duck(capsys) == {"effective": True, "by": "settings", "override": None,
-                            "setting": {"on": True, "from": "settings"}, "beds": []}
+                            "setting": {"on": True, "from": "settings"}, "beds": [], "scope": None}
     # off: the verb prints the readout it wrote, with until, so the agent can say when it ends
     r = duck(capsys, "off", "--for", "30m")
     assert (r["effective"], r["by"]) == (False, "override")

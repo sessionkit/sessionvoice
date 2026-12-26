@@ -632,7 +632,7 @@ def test_uv_lock_installs_no_torch_or_demucs():
 
 def test_the_runner_ships_as_package_data_not_a_module():
     conf = tomllib.loads((REPO / "pyproject.toml").read_text())
-    assert conf["tool"]["setuptools"]["package-data"]["mouth"] == ["_separator/*"]
+    assert conf["tool"]["setuptools"]["package-data"]["mouth"] == ["_separator/*", "sounds/*.wav"]
     assert not (REPO / "src/mouth/_separator/__init__.py").exists()
 
 
@@ -672,7 +672,16 @@ def test_the_lock_pins_demucs_4_1_0_on_the_speech_venvs_torch():
     assert pins["demucs"] == "4.1.0"
     assert pins["torch"] == "2.14.1" == speech["torch"]
     assert {"numpy", "soundfile", "safetensors", "pyyaml"} <= set(pins)
-    assert "torchaudio" not in pins and "openunmix" not in pins and "dora-search" not in pins
+    assert "openunmix" not in pins and "dora-search" not in pins   # demucs's train extra
+
+
+def test_the_lock_pins_beat_this_and_only_what_it_brings():
+    """beat-this 1.1.0 adds four packages beside torch, and leaves torch where it was
+    (torchaudio is its mel spectrogram's; demucs 4.1.0 needs none)."""
+    pins = _pins(separator.separator_file("requirements.lock").read_text())
+    assert pins["beat-this"] == "1.1.0"
+    assert pins["torchaudio"] == "2.11.1"
+    assert {"rotary-embedding-torch", "soxr", "einops"} <= set(pins)
 
 
 def test_the_lock_builds_nothing():
@@ -686,5 +695,5 @@ def test_the_lock_builds_nothing():
 def test_the_source_lists_what_the_runner_needs():
     src = (REPO / "separator" / "requirements.in").read_text()
     reqs = [l.strip() for l in src.splitlines() if l.strip() and not l.lstrip().startswith("#")]
-    assert reqs == ["demucs==4.1.0", "torch==2.14.1", "numpy", "soundfile"]
+    assert reqs == ["beat-this==1.1.0", "demucs==4.1.0", "torch==2.14.1", "numpy", "soundfile"]
     assert "--python-version 3.12" in src and "aarch64-apple-darwin" in src

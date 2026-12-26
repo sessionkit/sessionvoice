@@ -31,6 +31,12 @@ FENCE: dict = {
     # plays on it, so a runner that exports $MOUTH_SETTINGS would answer every
     # test that expects a refusal. The tests that want one set their own, in tmp.
     "MOUTH_SETTINGS": None,
+    # ...nor its mail_to: set, every `mouth say` would be mailed to another user's mouth
+    # instead of queued. tests/mouth/test_mouth_mail_to.py sets it where it means to.
+    "MOUTH_MAIL_TO": None,
+    # ...nor its realms: set, a sender from another domain would be spoken where a test
+    # expects a refusal. tests/mouth/test_mouth_realms.py sets it where it means to.
+    "MOUTH_MAIL_REALMS": None,
     # ...nor a runner's talk socket mode (EARS-338 S6): TALK_UNIX_SOCKET would turn every
     # `talk serve` into socket mode and make `talk pair` refuse its 127.0.0.1 default.
     # tests/test_talk_unix.py sets it where it means to.
@@ -125,6 +131,10 @@ FENCE: dict = {
     # settings layer, so a runner that exports it would decide every test of the
     # default. tests/mouth/test_mouth_instrumental_setting.py sets it where it means to.
     "MOUTH_MUSIC_INSTRUMENTAL": None,
+    # ...nor the runner's flow notice: $MOUTH_FLOW_NOTICE beats every settings layer, so
+    # a runner that exports it would mail a notice after every line any test plays.
+    # tests/mouth/test_mouth_flow_notice.py sets it where it means to.
+    "MOUTH_FLOW_NOTICE": None,
     # ...nor the runner's separator: set at all, $MOUTH_SEPARATOR counts as a separator
     # present, so every eligible play in any test would start a split. A test that splits
     # sets it to tests/fixtures/fake_separator.py itself.

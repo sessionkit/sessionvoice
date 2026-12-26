@@ -335,6 +335,7 @@ def test_proc_age_reads_ps_etime(tmp_path, etime, secs):
     assert _bash(f"ps() {{ echo '   {etime}'; }}; proc_age 1", tmp_path).strip() == str(secs)
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_proc_age_of_a_real_process(tmp_path):
     p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
     try:
@@ -393,6 +394,7 @@ def _kill(*pids: int) -> None:
             pass
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_the_launch_leaves_no_shell_with_the_keepers_argv(tmp_path):
     cap, script = _launch(tmp_path, _region("launch"))
     try:
@@ -403,6 +405,7 @@ def test_the_launch_leaves_no_shell_with_the_keepers_argv(tmp_path):
         _kill(cap)
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_without_exec_a_keeper_shell_would_outlive_the_launch(tmp_path):
     """The detector above is real: the old form (no exec) leaves exactly the B6 orphan."""
     old = _region("launch").replace("&& exec nohup", "&& nohup")
@@ -455,6 +458,7 @@ def _claim(tmp_path: Path, pidfile_text: str | None) -> tuple[str, str]:
 
 
 @pytest.mark.parametrize("body,signal_used", [(KEEPER_FAKE_TERM, "SIGTERM"), (KEEPER_FAKE, "SIGKILL")])
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_keeper_loop_the_pidfile_names_is_ended(tmp_path, body, signal_used):
     k = tmp_path / "keeper" / "ears-keeper.sh"
     k.parent.mkdir(); k.write_text(body)
@@ -470,6 +474,7 @@ def test_a_keeper_loop_the_pidfile_names_is_ended(tmp_path, body, signal_used):
         _kill(old)
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_pidfile_naming_something_else_is_left_alone(tmp_path):
     other = _spawn(sys.executable, "-c", "import time; time.sleep(30)", "/x/keeper/ears-keeper.sh")
     try:

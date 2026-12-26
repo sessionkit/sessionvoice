@@ -33,6 +33,18 @@
       "required": ["url"],
       "additionalProperties": false
     },
+    "mail_to": {
+      "title": "Mail lines to another user's mouth",
+      "description": "The address of another user's mouth, as one plain local@host. Set, `mouth say` mails each line there and starts no player here. $MOUTH_MAIL_TO wins over this; set and empty, it switches this off. Unset, lines play on your own mouth.",
+      "type": "string"
+    },
+    "realms": {
+      "title": "Realms whose senders may speak",
+      "description": "Other domains whose senders may speak, each matched exactly, never its subdomains. A realm admits speech and nothing more: its senders are never privileged. $MOUTH_MAIL_REALMS, comma-separated, wins over this; set and empty, it is no realms.",
+      "type": "array",
+      "items": {"type": "string", "minLength": 1},
+      "uniqueItems": true
+    },
     "volume": {
       "title": "Volume",
       "description": "A spoken line's level, 0-100 of full (linear: 50 is about -6 dB). 100 is full level. A line's own `mouth say --volume N` wins over this.",
@@ -64,7 +76,7 @@
     },
     "music_duck": {
       "title": "Duck played files under speech",
-      "description": "On: a file the mouth plays turns down while a line is spoken, or while you talk over it on a call or headphones, and comes back after. Off: it plays on at its own level; nothing cuts it but a stop, and lines mix over it. It gates the DJ (mpv) dip too. A timed `mouth duck` override beats this; a per-call --duck/--no-duck beats both. Precedence: per-call --duck/--no-duck > the mouth duck override > the music_duck cascade (session > seat > agent > settings) > built-in on.",
+      "description": "On: a file the mouth plays turns down while a line is spoken, or while you talk over it on a call or headphones, and comes back after. Off: it plays on at its own level; nothing cuts it but a stop, and lines mix over it. It gates the DJ (mpv) dip too. A timed `mouth duck` override beats this; a per-call --duck/--no-duck beats both. Precedence: per-call --duck/--no-duck > mouth flow on (call > device > host) > the mouth duck override (call > device > host) > standing device values (mouth.json devices) > the music_duck cascade (session > seat > agent > settings) > built-in on.",
       "type": "boolean",
       "default": true
     },
@@ -88,6 +100,12 @@
       "description": "On: a file the mouth plays plays its instrumental (the song without its vocals) when one is made for it. Off: it plays as it is. A per-call --instrumental/--no-instrumental beats this, and so does $MOUTH_MUSIC_INSTRUMENTAL in the environment of the command that plays it. Precedence: per-call --instrumental/--no-instrumental > $MOUTH_MUSIC_INSTRUMENTAL > the music_instrumental cascade (session > seat > agent > settings) > built-in on.",
       "type": "boolean",
       "default": true
+    },
+    "flow_notice": {
+      "title": "Tell the sender how each line flowed",
+      "description": "On: after a spoken line plays in full, its sender gets a notice (it rides, Priority: non-urgent) saying how it flowed: the bar and beat it was held for and how long it waited, or why it was spoken at once, or that no music played, with the line's flow record. A cut line's notice carries the record too. Off: nothing changes. Precedence: $MOUTH_FLOW_NOTICE in the environment of the command that says the line > the flow_notice cascade (session > seat > agent > settings) > built-in off.",
+      "type": "boolean",
+      "default": false
     },
     "play_remote": {
       "title": "Play URLs from the network",
@@ -175,9 +193,15 @@
         }
       ]
     },
+    "barge_permit": {
+      "title": "Who may make a line harder to cut",
+      "description": "\"any\" (the built-in), \"none\", or a list of seat names. A seat without it is refused (exit 3) by mouth barge, duck and flow writes, and its line's --no-barge or --barge-words N above the scope's N is dropped. You always pass. Not a security boundary: a seat can unset its variables.",
+      "oneOf": [{"enum": ["any", "none"]}, {"type": "array", "items": {"type": "string"}}],
+      "default": "any"
+    },
     "barge_words": {
       "title": "Words that cut a line",
-      "description": "How many of your own words (not filler like \"yeah\" or \"okay\", and not the line's own words) cut a line you talk over, on a call or off it: one policy everywhere. Higher lets you say more before the line stops. A stop word (\"stop\", \"wait\", \"interrupting\"...) cuts at once. This beats $MOUTH_BARGE_WORDS, which is the default's, and the model beats this: mouth barge N|off for a while, and a line's own mouth say --barge-words N|off or --no-barge above that; mouth status and mouth barge name the layer that set it. Precedence: per-line --barge-words/--no-barge > the mouth barge override > the user's barge_* settings > $MOUTH_BARGE_WORDS (N only) > built-in.",
+      "description": "How many of your own words (not filler like \"yeah\" or \"okay\", and not the line's own words) cut a line you talk over, on a call or off it: one policy everywhere. Higher lets you say more before the line stops. A stop word (\"stop\", \"wait\", \"interrupting\"...) cuts at once. This beats $MOUTH_BARGE_WORDS, which is the default's, and the model beats this: mouth barge N|off for a while, and a line's own mouth say --barge-words N|off or --no-barge above that; mouth status and mouth barge name the layer that set it. Precedence: per-line --barge-words/--no-barge > mouth flow on (call > device > host) > the mouth barge override (call > device > host) > standing route values (mouth.json devices.<who>.routes) > standing device values (mouth.json devices) > the user's barge_* settings > $MOUTH_BARGE_WORDS (N only) > built-in.",
       "type": "integer",
       "minimum": 1,
       "default": 2
@@ -196,6 +220,29 @@
       "type": "number",
       "minimum": 0,
       "default": 2.5
+    },
+    "devices": {
+      "title": "Standing device values",
+      "description": "Standing values for one output device, keyed by its name (case does not matter): barge_words, barge_duck_level, barge_duck_max_s, music_duck and flow. `mouth barge off --device B1 --standing` writes devices.B1.barge_words: \"off\". They sit under the timed mouth barge/duck/flow and above the host's barge_* settings; a device with one may be cut by your words whatever $MOUTH_BARGE_DEVICES says. A call has none.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "barge_words": {"description": "As barge_words, for this device: a whole number, 1 or more, or \"off\".", "oneOf": [{"type": "integer", "minimum": 1}, {"const": "off"}]},
+          "barge_duck_level": {"type": "integer", "minimum": 0, "maximum": 100},
+          "barge_duck_max_s": {"type": "number", "minimum": 0},
+          "music_duck": {"type": "boolean"},
+          "flow": {"type": "boolean"},
+          "routes": {
+            "description": "Standing values for a call heard on headphones or on the speaker (the bot's report), keyed by route. `mouth barge off --device ipad --route speaker --standing` writes devices.ipad.routes.speaker.barge_words.",
+            "type": "object",
+            "properties": {"headphones": {"type": "object", "properties": {"barge_words": {"oneOf": [{"type": "integer", "minimum": 1}, {"const": "off"}]}, "barge_duck_level": {"type": "integer", "minimum": 0, "maximum": 100}, "barge_duck_max_s": {"type": "number", "minimum": 0}}, "additionalProperties": false}, "speaker": {"type": "object", "properties": {"barge_words": {"oneOf": [{"type": "integer", "minimum": 1}, {"const": "off"}]}, "barge_duck_level": {"type": "integer", "minimum": 0, "maximum": 100}, "barge_duck_max_s": {"type": "number", "minimum": 0}}, "additionalProperties": false}},
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "examples": [{"B1": {"barge_words": "off"}}]
     },
     "barge_duck_max_s": {
       "title": "Barge duck longest (seconds)",

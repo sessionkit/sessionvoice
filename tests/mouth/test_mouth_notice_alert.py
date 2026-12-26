@@ -29,7 +29,7 @@ from mouth import box as _box
 from mouth import notice
 from tests import env_fence
 from test_mouth_alert_line import player_lock
-from test_mouth_notice import HOST, env, mkbox, sends  # noqa: F401  (fixtures)
+from test_mouth_notice import HOST, dropped_now, env, mkbox, sends  # noqa: F401  (fixtures)
 
 ALERT3 = ("The mouth's notices are failing: 3 in a row did not go out, so agents are not "
           "told when their lines are cut or dropped. The mouth's log says why.")
@@ -46,7 +46,8 @@ ITEM = {"utt": "u1", "text": "Building it now, three steps to go.", "session": "
 def m(env, monkeypatch, tmp_path):
     """The mouth with the alert on, its notices To s-test's box, a fresh and endless
     burst budget, and a stub speaker. m.notify(ok) sends one notice that goes out (ok) or
-    fails; m.said holds each text the stub was asked to say."""
+    fails, and returns how it ended once its send has run; m.said holds each text the
+    stub was asked to say."""
     mkbox(env, "s-test")
     monkeypatch.setenv("MOUTH_NOTICE_ALERT", "speak")   # the fence turns it off
     env_fence.delenv(monkeypatch, "MOUTH_NOTICE_ALERT_AFTER")
@@ -66,7 +67,7 @@ def m(env, monkeypatch, tmp_path):
             monkeypatch.delenv("MOUTH_FAKE_SENDMAIL_EXIT", raising=False)
         else:
             monkeypatch.setenv("MOUTH_FAKE_SENDMAIL_EXIT", "75")
-        return notice.dropped(dict(ITEM), dict(CUT))
+        return dropped_now(dict(ITEM), dict(CUT))
 
     env.notify, env.said, env.mp = notify, said, monkeypatch
     env.state = env.d / notice.ALERT_FILE
@@ -348,22 +349,25 @@ def test_the_again_note_counts_too(m):
     """A say-again's note goes through the same send, so it is counted the same."""
     m.mp.setenv("MOUTH_FAKE_SENDMAIL_EXIT", "75")
     for _ in range(3):
-        notice.again({**ITEM, "again_of": "u0"}, {"cut": False})
+        assert notice.again({**ITEM, "again_of": "u0"}, {"cut": False}) == \
+            f"pending s-test@{HOST}"
+    assert notice.drain(60)
     assert m.said == [ALERT3]
 
 
-# -- no deadlock: the real say from inside _Budget.send -------------------------------------
+# -- no deadlock: the real say from the sender thread -------------------------------------
 
-def test_an_alert_raised_inside_the_budget_lock_returns(m):
-    """The real _say_alert runs under _Budget.send's lock; say() never touches the
-    budget, so the notice returns. Run in a thread so a deadlock fails, not hangs."""
+def test_an_alert_raised_on_the_sender_thread_returns(m):
+    """The real _say_alert runs on the sender thread, after its send; say() never
+    touches the budget, so the notice ends. Run in a thread so a deadlock fails, not
+    hangs."""
     m.mp.setattr(notice, "_say_alert", _REAL_SAY_ALERT)
     outs: list = []
     with player_lock(m.d):
         t = threading.Thread(target=lambda: outs.extend(run(m, "fff.")), daemon=True)
         t.start()
         t.join(120)
-        assert not t.is_alive(), "a notice raised inside _Budget.send did not return"
+        assert not t.is_alive(), "a notice whose alert was raised did not end"
     assert outs[-1] == f"sent s-test@{HOST}"
     q = [_box.public(x) for x in _box.Queue(m.d).lines()]
     assert [x["text"] for x in q] == [ALERT3, RECOVERED]

@@ -6,3 +6,7 @@ __pycache__/
 .build-dev/
 .build-old/
 bench/out/
+
+# the cues ship (mouth.cues): a global *.wav ignore must not drop them
+!src/mouth/sounds/*.wav
+checks/mlx-audio-suite/baseline.json

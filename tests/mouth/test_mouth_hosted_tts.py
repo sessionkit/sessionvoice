@@ -152,6 +152,7 @@ def speak(be, voice="af_sky"):
 
 # -- R1: url and model from mouth.json ---------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_tts_in_mouth_json_is_the_url_and_model_the_line_goes_to(stub, mouth_json):
     mouth_json({"tts": {"url": stub.url, "model": "example-tts-model"}})
     be, voice = backends.resolve("kokoro", "af_sky")
@@ -165,6 +166,7 @@ def test_tts_in_mouth_json_is_the_url_and_model_the_line_goes_to(stub, mouth_jso
                         "response_format": "pcm", "lang_code": "a"}
 
 
+@pytest.mark.needs_localhost
 def test_a_trailing_slash_on_tts_url_is_dropped(stub, mouth_json):
     mouth_json({"tts": {"url": stub.url + "/", "model": "m"}})
     be, _ = backends.resolve("kokoro", "af_sky")
@@ -186,6 +188,7 @@ def test_tts_model_alone_keeps_the_builtin_url(mouth_json):
 
 # -- R1: precedence, field by field, as stt.py:100-102 ------------------------------
 
+@pytest.mark.needs_localhost
 def test_env_url_wins_over_tts_url(stub, mouth_json, monkeypatch):
     mouth_json({"tts": {"url": "https://speech.example.invalid/v1", "model": "file-model"}})
     monkeypatch.setenv("MOUTH_KOKORO_URL", stub.url)
@@ -250,6 +253,7 @@ def test_a_settings_dict_can_be_passed_in(monkeypatch):
     assert backends.speech_endpoint({"tts": {"url": "http://a.invalid/v1"}})[0] == "http://b.invalid/v1"
 
 
+@pytest.mark.needs_localhost
 def test_mouth_json_is_read_per_line(stub, mouth_json):
     """A change applies to the next line resolved, with no restart (voices.py's rule)."""
     mouth_json({"tts": {"url": stub.url, "model": "first"}})
@@ -261,6 +265,7 @@ def test_mouth_json_is_read_per_line(stub, mouth_json):
     assert (be.base_url, be.model) == (BUILTIN_URL, BUILTIN_MODEL)
 
 
+@pytest.mark.needs_localhost
 def test_no_key_is_read_from_mouth_json(stub, mouth_json):
     """`tts` holds a url and a model; anything else in it is not looked at, a key least of all."""
     mouth_json({"tts": {"url": stub.url, "model": "m", "key": FAKE_KEY, "api_key": FAKE_KEY}})
@@ -334,6 +339,7 @@ def test_unconfigured_with_an_empty_mouth_json(mouth_json, no_live_probe):
         [BUILTIN_URL], BUILTIN_URL, BUILTIN_MODEL, None)
 
 
+@pytest.mark.needs_localhost
 def test_the_request_is_todays_no_key_header(stub, monkeypatch):
     """The wire request with no tts and no key is today's: the same body, no Authorization.
     (Pointed at the stub by today's env var, since the built-in URL is the live :8890.)"""
@@ -418,6 +424,7 @@ def auth(req):
     return {k.lower(): v for k, v in req.headers.items()}.get("authorization")
 
 
+@pytest.mark.needs_localhost
 def test_tts_key_is_sent_as_bearer_to_the_tts_url(stub, mouth_json, monkeypatch):
     mouth_json({"tts": {"url": stub.url, "model": "example-tts-model"}})
     monkeypatch.setenv("MOUTH_TTS_KEY", FAKE_KEY)
@@ -429,6 +436,7 @@ def test_tts_key_is_sent_as_bearer_to_the_tts_url(stub, mouth_json, monkeypatch)
     assert FAKE_KEY not in json.dumps(req.body)        # in the header, nowhere else
 
 
+@pytest.mark.needs_localhost
 def test_tts_key_goes_with_an_env_url_too(stub, monkeypatch):
     monkeypatch.setenv("MOUTH_KOKORO_URL", stub.url)
     monkeypatch.setenv("MOUTH_TTS_KEY", f"  {FAKE_KEY}\n")   # pasted with a newline
@@ -437,6 +445,7 @@ def test_tts_key_goes_with_an_env_url_too(stub, monkeypatch):
     assert [auth(r) for r in stub.requests] == [f"Bearer {FAKE_KEY}"]
 
 
+@pytest.mark.needs_localhost
 def test_openai_key_is_not_sent_to_a_non_openai_tts_url(stub, mouth_json, monkeypatch):
     mouth_json({"tts": {"url": stub.url, "model": "m"}})
     monkeypatch.setenv("OPENAI_API_KEY", OTHER_KEY)
@@ -447,6 +456,7 @@ def test_openai_key_is_not_sent_to_a_non_openai_tts_url(stub, mouth_json, monkey
     assert auth(req) is None and OTHER_KEY not in json.dumps(req.headers)
 
 
+@pytest.mark.needs_localhost
 def test_the_file_key_is_ignored_and_the_env_key_is_sent(stub, mouth_json, monkeypatch):
     mouth_json({"tts": {"url": stub.url, "model": "m", "key": OTHER_KEY, "api_key": OTHER_KEY}})
     monkeypatch.setenv("MOUTH_TTS_KEY", FAKE_KEY)
@@ -528,6 +538,7 @@ def test_a_clone_never_gets_the_key(mouth_json, no_live_probe, monkeypatch):
 
 # -- R2: the key never leaks: errors, repr, CLI output, heard log, notice, mail -------
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("status", [401, 403])
 def test_refused_key_error_leaves_the_echoing_body_out(stub, status, monkeypatch):
     monkeypatch.setenv("MOUTH_KOKORO_URL", stub.url)
@@ -539,6 +550,7 @@ def test_refused_key_error_leaves_the_echoing_body_out(stub, status, monkeypatch
     assert auth(stub.requests[0]) == f"Bearer {FAKE_KEY}"   # it was sent, and echoed back
 
 
+@pytest.mark.needs_localhost
 def test_a_401_with_no_key_says_none_was_sent(stub, monkeypatch):
     monkeypatch.setenv("MOUTH_KOKORO_URL", stub.url)
     stub.status = 401
@@ -548,6 +560,7 @@ def test_a_401_with_no_key_says_none_was_sent(stub, monkeypatch):
                             "($MOUTH_TTS_KEY)")
 
 
+@pytest.mark.needs_localhost
 def test_any_other_status_keeps_the_body_with_the_key_replaced(stub, monkeypatch):
     monkeypatch.setenv("MOUTH_KOKORO_URL", stub.url)
     monkeypatch.setenv("MOUTH_TTS_KEY", FAKE_KEY)
@@ -597,6 +610,7 @@ def test_redaction_catches_every_spelling_an_echo_gives_the_key(spell):
     assert "ears310" not in msg
 
 
+@pytest.mark.needs_localhost
 def test_a_json_escaped_echo_from_the_stub_is_redacted(stub, monkeypatch):
     """The same, end to end through OpenAISpeech.stream: the stub echoes the header
     as PHP's json_encode would, with every / escaped."""
@@ -611,6 +625,7 @@ def test_a_json_escaped_echo_from_the_stub_is_redacted(stub, monkeypatch):
     assert auth(stub.requests[0]) == f"Bearer {key}"   # it was sent, and echoed back escaped
 
 
+@pytest.mark.needs_localhost
 def test_a_connect_error_carries_no_key(monkeypatch):
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
@@ -637,6 +652,7 @@ def _cli(args, env_extra, tmp_path):
                           env=env, cwd=tmp_path, timeout=60, check=False)
 
 
+@pytest.mark.needs_localhost
 def test_mouth_resolve_output_has_no_key(stub, tmp_path):
     r = _cli(["resolve", "--backend", "kokoro", "af_sky"],
              {"MOUTH_KOKORO_URL": stub.url, "MOUTH_TTS_KEY": FAKE_KEY}, tmp_path)
@@ -646,6 +662,7 @@ def test_mouth_resolve_output_has_no_key(stub, tmp_path):
     assert stub.requests == []                         # resolve makes no request
 
 
+@pytest.mark.needs_localhost
 def test_mouth_render_on_a_401_has_no_key(stub, tmp_path):
     stub.status = 401
     out = tmp_path / "r.wav"
@@ -686,6 +703,7 @@ def _every_file_bytes(roots, but=()) -> bytes:
                       if p.is_file() and p.resolve() not in skip)
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("source", ["env", "file"])
 @pytest.mark.parametrize("status,said_as", [(401, "the server refused the key"),
                                             (500, "Authorization: Bearer [key]")])
@@ -714,13 +732,17 @@ def test_play_one_end_to_end_a_refused_line_never_echoes_the_key(stub, player_en
     t.start()
     t.join(15)
     assert not t.is_alive()
+    from mouth import notice
+    assert notice.drain(60)                                   # the notice goes on its own thread
 
     assert [auth(r) for r in stub.requests] == [f"Bearer {FAKE_KEY}"]   # sent, and echoed back
     rows = [json.loads(x) for f in sorted(player_env.logs.glob("heard_*.jsonl"))
             for x in f.read_text().splitlines()]
     [said] = [r for r in rows if r["kind"] == "said" and r["utt"] == item["utt"]]
     assert said["reason"] == "error" and said_as in said["detail"]
-    assert said["notice"].startswith("sent s-test@")
+    assert said["notice"].startswith("pending s-test@")
+    [end] = [r for r in rows if r.get("event") == "notice" and r["utt"] == item["utt"]]
+    assert end["outcome"].startswith("sent s-test@")
     [m] = [email.message_from_bytes(p.read_bytes(), policy=email.policy.default)
            for p in (player_env.box / "new").iterdir()]
     assert said_as in m.get_content()
@@ -791,6 +813,7 @@ def test_sc2_a_remote_env_url_passes_the_voice_through_too(no_live_probe, monkey
     assert (be.name, be.base_url, voice) == ("kokoro", "https://speech.example.invalid/v1", "coral")
 
 
+@pytest.mark.needs_localhost
 def test_sc2_the_passed_through_name_is_the_one_on_the_wire(stub, mouth_json, no_live_probe,
                                                              monkeypatch):
     """The stub is loopback, so is_remote is stubbed True for it: the body carries 'coral' as asked."""
@@ -803,6 +826,7 @@ def test_sc2_the_passed_through_name_is_the_one_on_the_wire(stub, mouth_json, no
                         "response_format": "pcm"}
 
 
+@pytest.mark.needs_localhost
 def test_sc2_a_typo_on_a_remote_url_is_still_loud(stub, mouth_json, no_live_probe, monkeypatch):
     """No silent fall to another voice: the provider's 400 is the line's error."""
     monkeypatch.setattr(backends, "is_remote", lambda url: url == stub.url)
@@ -978,6 +1002,7 @@ def test_the_key_file_is_a_fixed_path_under_settings_mouth():
     assert backends.tts_key_path() == Path(os.environ["HOME"]) / SETTINGS / "tts.key"
 
 
+@pytest.mark.needs_localhost
 def test_the_key_file_is_used_and_sent_as_bearer(stub, mouth_json, capfd):
     mouth_json({"tts": {"url": stub.url, "model": "example-tts-model"}})
     _write_key_file(f"  {FAKE_KEY}\n")                     # an editor's newline, stripped
@@ -991,6 +1016,7 @@ def test_the_key_file_is_used_and_sent_as_bearer(stub, mouth_json, capfd):
     assert io.err == "" and FAKE_KEY not in io.out
 
 
+@pytest.mark.needs_localhost
 def test_the_env_key_wins_over_the_file(stub, monkeypatch):
     monkeypatch.setenv("MOUTH_KOKORO_URL", stub.url)
     monkeypatch.setenv("MOUTH_TTS_KEY", FAKE_KEY)
@@ -1136,6 +1162,7 @@ def test_a_file_key_a_header_cannot_carry_is_refused_by_path_never_echoed(bad, c
     assert FAKE_KEY[8:] not in io.out + io.err
 
 
+@pytest.mark.needs_localhost
 def test_the_key_file_is_never_written_by_the_mouth(stub, mouth_json):
     """Read only: reading it leaves its bytes, mode and mtime as the user made them,
     and a missing one stays missing (nor is its directory made)."""
@@ -1149,6 +1176,7 @@ def test_the_key_file_is_never_written_by_the_mouth(stub, mouth_json):
     assert (after.st_mode, after.st_mtime_ns, p.read_text()) == (before.st_mode, before.st_mtime_ns, FAKE_KEY)
 
 
+@pytest.mark.needs_localhost
 def test_mouth_render_with_the_key_file_on_a_401_has_no_key(stub, tmp_path):
     """The CLI (its own process, the same fenced HOME): sent from the file, never printed."""
     _write_key_file(FAKE_KEY)
@@ -1162,6 +1190,7 @@ def test_mouth_render_with_the_key_file_on_a_401_has_no_key(stub, tmp_path):
     assert [auth(q) for q in stub.requests] == [f"Bearer {FAKE_KEY}"]
 
 
+@pytest.mark.needs_localhost
 def test_mouth_render_with_a_refused_key_file_warns_by_path_and_sends_no_key(stub, tmp_path):
     _write_key_file(FAKE_KEY, 0o644)
     out = tmp_path / "r.wav"

@@ -81,6 +81,7 @@ LOCKS = {
     "mouth/player.lock": "hold",                   # the mouth player; ensure_player probes it
     "mouth/done/*.wait": "link",                   # a `mouth say` that waits for its line
     "mouth/splits/*.lock": "link",                 # <key>.lock, <key>.json.lock, .one.lock
+    "mouth/record.lock": "hold",                   # mouth record start and stop
 }
 #: One turn-audio day folder, under ``<root>/audio/`` (VoiceMode's own are ``YYYY/MM/``).
 DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")

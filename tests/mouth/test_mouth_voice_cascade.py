@@ -23,6 +23,8 @@ SID = "test-sid-ears144"
 SEAT = "doc.ears144"
 AGENT = "doc144"
 SESSION = shutil.which("session")
+if SESSION and subprocess.run([SESSION, "settings", "--help"], capture_output=True, timeout=30, check=False).returncode:
+    SESSION = None   # another command of that name: it has no `settings`
 
 
 @pytest.fixture
@@ -63,7 +65,7 @@ def queued(d, **kw):
     return mouth.say("hello", device="null", spawn=False, d=d, **kw)["voice"]
 
 
-@pytest.mark.skipif(SESSION is None, reason="no `session` command (sessiontools) on PATH")
+@pytest.mark.skipif(SESSION is None, reason="no `session settings` (sessiontools) on PATH")
 def test_the_order_flag_session_seat_agent_env_host_default(home, monkeypatch):
     # every layer set, then peeled one at a time: each beats the one under it (EARS-329 SC1)
     monkeypatch.setenv("MOUTH_SESSION_BIN", SESSION)
@@ -95,7 +97,7 @@ def test_the_order_flag_session_seat_agent_env_host_default(home, monkeypatch):
     assert caller() == ("af_sky", "builtin")
 
 
-@pytest.mark.skipif(SESSION is None, reason="no `session` command (sessiontools) on PATH")
+@pytest.mark.skipif(SESSION is None, reason="no `session settings` (sessiontools) on PATH")
 def test_a_host_lock_pins_the_voice_over_the_seat(home, monkeypatch):
     monkeypatch.setenv("MOUTH_SESSION_BIN", SESSION)
     monkeypatch.setenv("MOUTH_VOICE", "env_voice")   # nor the env (EARS-329)
@@ -105,7 +107,7 @@ def test_a_host_lock_pins_the_voice_over_the_seat(home, monkeypatch):
     assert voices.voices(home["d"], SID)["from"] == "settings"
 
 
-@pytest.mark.skipif(SESSION is None, reason="no `session` command (sessiontools) on PATH")
+@pytest.mark.skipif(SESSION is None, reason="no `session settings` (sessiontools) on PATH")
 def test_a_seat_that_sets_its_voice_gets_it_and_one_that_does_not_gets_the_host(home, monkeypatch):
     # Success Criteria 2: one queued say with no --voice, seat set, then unset
     monkeypatch.setenv("MOUTH_SESSION_BIN", SESSION)
@@ -116,7 +118,7 @@ def test_a_seat_that_sets_its_voice_gets_it_and_one_that_does_not_gets_the_host(
     assert queued(home["d"]) == "host_voice"
 
 
-@pytest.mark.skipif(SESSION is None, reason="no `session` command (sessiontools) on PATH")
+@pytest.mark.skipif(SESSION is None, reason="no `session settings` (sessiontools) on PATH")
 def test_mouth_voices_reports_env_under_a_session(home, monkeypatch):
     monkeypatch.setenv("MOUTH_SESSION_BIN", SESSION)
     monkeypatch.setenv("MOUTH_VOICE", "env_voice")
@@ -127,7 +129,7 @@ def test_mouth_voices_reports_env_under_a_session(home, monkeypatch):
     assert (v["default"], v["from"]) == ("env_voice", "env")
 
 
-@pytest.mark.skipif(SESSION is None, reason="no `session` command (sessiontools) on PATH")
+@pytest.mark.skipif(SESSION is None, reason="no `session settings` (sessiontools) on PATH")
 def test_the_voice_rides_on_the_queued_job(home, monkeypatch):
     monkeypatch.setenv("MOUTH_SESSION_BIN", SESSION)
     home["session"].unlink()
@@ -135,7 +137,7 @@ def test_the_voice_rides_on_the_queued_job(home, monkeypatch):
     assert item["voice"] == "seat_voice" and item["session"] == SID
 
 
-@pytest.mark.skipif(SESSION is None, reason="no `session` command (sessiontools) on PATH")
+@pytest.mark.skipif(SESSION is None, reason="no `session settings` (sessiontools) on PATH")
 def test_mouth_voices_reports_the_callers_layer(home, monkeypatch):
     monkeypatch.setenv("MOUTH_SESSION_BIN", SESSION)
     v = voices.voices(home["d"], SID)

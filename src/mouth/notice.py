@@ -2,15 +2,21 @@
 
 A drop is a ``said`` row with ``cut: true``: any line not played to its end.
 ``player._said`` writes every said row, and for a drop it first calls
-``dropped(item, fields)``. That tells the line's sender and returns a short
+``dropped(item, fields)``. That decides who to tell and returns a short
 string, which ``_said`` writes onto the row as ``notice``:
 
-- ``sent <addr>``: ``message send`` took the notice mail (exit 0);
-- ``failed: <why>``: there is no ``message`` binary, or ``message send``
-  refused or failed, timed out, was fenced (this process is not the mouth
-  service), or the burst budget was spent;
+- ``pending <addr>``: the notice is queued for ``message send`` to ADDR. The
+  send runs on its own thread, after the said row is written, so neither the
+  row nor the next line waits on mail. When it ends, an ``event: notice`` row
+  says how: its ``utt`` is the said line's, ``outcome`` is ``sent <addr>`` or
+  ``failed: <why>``, and ``attempts`` counts the tries (0 when none was made);
+- ``failed: <why>``: decided at once, with no send to queue: there is no
+  ``message`` binary, or this process is fenced (it is not the mouth service);
 - ``none: <why>``: nothing reaches this sender unasked (a refused sender, no
   box, or ``$MOUTH_NOTICE=off``).
+
+A queued send's ``failed:`` (on its ``event: notice`` row) is ``message send``
+refusing or failing, timing out twice, or the burst budget being spent.
 
 The carrier is chosen by route, never by reason:
 
@@ -97,16 +103,44 @@ A rig that starts a player as a process (``mouth say``, ``mouth serve``), or
 runs ``mouth retract`` or ``mouth again``, runs the marked service, so it must
 name its own stub.
 
-Sends are synchronous and share ONE budget per burst: a
-decision within ``BURST_GAP_S`` of the previous one is in the same burst; a
-burst gets ``BURST_BUDGET_S`` of send time in all, and lasts at most
-``BURST_MAX_S``, so a sustained flood cannot keep a spent budget spent.
+**Sends run off the player's thread.** Each process that writes a said row
+has one sender thread, which sends its queued notices one at a time, in the
+order they were decided. A send queued while the said row is being written
+(``held``) starts only once the row is written, so the ``event: notice`` row
+always comes after its said row. One try of ``message send`` gets
+``SEND_TIMEOUT_S`` (30 s) and is killed after that. A try that TIMED OUT is
+tried once more, with the same ``--message-id``, so a seat that gets both can
+tell them apart; a refusal, a failure or an ``OSError`` is never tried again.
+The sends share ONE budget per burst: a decision within ``BURST_GAP_S`` of the
+previous one is in the same burst; a burst gets ``BURST_BUDGET_S`` of send
+time in all, and lasts at most ``BURST_MAX_S``, so a sustained flood cannot
+keep a spent budget spent. The budget decides only whether a notice's send
+starts: a send it lets start has its whole time, and is never cut short.
+
+**A queued notice is not lost at exit.** A process that leaves with notices
+still queued (``mouth retract``, ``mouth again``, a player at its idle exit)
+waits for them, up to ``EXIT_WAIT_S``. Any not yet started by then gets its
+``event: notice`` row, ``failed: not sent: the process exited first``, and an
+ERROR line, and counts as a failed notice. A process killed outright leaves
+its said rows at ``pending``, with no ``event: notice`` row.
 
 **A say-again replay's note.** A replay (an item with ``again_of``)
 gets ``again(item, fields)`` in place of ``dropped``, on EVERY said row, played
 in full or not: one line To the line's own seat (never a ``notice_to``),
 ``Priority: non-urgent``, ``Mouth-Notice: again``. Its quiet rules, guards,
 budget and fence are ``dropped``'s own.
+
+**The per-line flow notice.** A line whose caller turned ``flow_notice`` on
+(``voices.flow_notice_setting``; off by default) carries ``flow_notice: true``, and
+its said row, when it played in full, gets ``flowed(item, fields)``: one notice To
+its sender, as a drop's goes (a mailed line's From, else its session box, else its
+agent box), ``Priority: non-urgent`` (it rides, never wakes), ``Mouth-Notice:
+flow``. The subject says how it flowed (``bar 84, held 0.78s``, ``spoken at once``,
+``played, no music``); the body says it in a sentence, with the song, and carries the
+``flow`` record exactly as the heard log has it. A line it cut or dropped gets its
+drop notice as ever, with that record as one more ``flow:`` line. A line with the
+setting off is mailed about exactly as before. Its quiet rules, guards, budget and
+fence are ``dropped``'s own.
 
 **A failed notice is loud.** Each writes one ``mouth: ERROR: notice to ...``
 line. At the Nth notice in a row that fails (``notice_alert_after`` in
@@ -116,16 +150,20 @@ which needs no ``message``, plus one ``mouth: ERROR: notice alert:`` line. Then 
 is quiet, however many fail, until a notice goes out: it then says once that
 notices go out again (``mouth: notices recovered:``), and a later run of failures
 alerts again. ``notice_alert`` (``speak`` or ``off``, ``$MOUTH_NOTICE_ALERT`` over
-it) turns it off. Every send tried counts, sent or failed; a fenced process and a
+it) turns it off. Every notice whose send was tried counts once, sent or failed,
+however many tries it took: a slow send that went out is sent, and only a send
+that gave up (after its retry, for a timeout) is failed. A fenced process and a
 spent budget try none, so they count nothing. The run is kept in
 ``<mouth dir>/notice-alert.json`` under a flock, so it spans every process that
 sends notices and a player's idle exit. Nothing exits over it.
 
-``dropped`` and ``again`` never raise.
+``dropped``, ``again`` and ``flowed`` never raise.
 """
 
 from __future__ import annotations
 
+import atexit
+import collections
 import fcntl
 import hashlib
 import json
@@ -140,12 +178,13 @@ import sys
 import threading
 import time
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from ears import boxes, envnames, message_bin
+from ears import boxes, envnames, heard, message_bin
 
 NOTICE_VAR = "MOUTH_NOTICE"
 #: The command notices go through (its name and meaning kept):
@@ -168,7 +207,14 @@ MUST_SIGN_VARS = ("SESSIONMAIL_REQUIRE_SIGNATURE", "SESSION_MAIL_REQUIRE_SIGNATU
 STRIPPED_PREFIX = "CLAUDE_SESSION_"
 STRIPPED_VARS = ("CLAUDE_CODE_SESSION_ID",)
 
-SEND_TIMEOUT_S = 5.0     # one send, at most
+#: One try of ``message send``, at most; then it is killed. A send on a big mail root
+#: can spend many seconds finding the parent it replies to before it delivers, and
+#: the send no longer holds up the player, so it gets room to finish.
+SEND_TIMEOUT_S = 30.0
+#: Tries per notice: a try that timed out is tried once more (same Message-ID).
+SEND_TRIES = 2
+#: How long a process leaving with notices queued waits for them.
+EXIT_WAIT_S = SEND_TRIES * SEND_TIMEOUT_S + 5.0
 BURST_GAP_S = 1.0        # a decision this soon after the last is in the same burst
 #: Send time a burst may spend in all. A `message send` takes about 1.2 s
 #: (measured), so a burst of 6 notices needs about 7.2 s: 15 s sends them all, with room.
@@ -379,6 +425,8 @@ def body(item: dict, rec: dict) -> str:
         out.append("heard:  unknown (none, some or all of it)")
     else:
         out.append("heard:  nothing (it never started)")
+    if item.get("flow_notice") is True and isinstance(rec.get("flow"), dict):
+        out.append(f"flow:   {json.dumps(rec['flow'])}")   # its caller asked how it flowed
     if item.get("resume_of") and not full:   # a replay's own end
         out.append(f"This was the replay of {_cut_line(item)}; it is not replayed again.")
     if reason == "barge-in":
@@ -487,6 +535,58 @@ def again_message(item: dict, rec: dict, to: str, *, reply: bool) -> "Notice":
     m.headers["Mouth-Notice"] = "again"
     m.headers.setdefault("Priority", "non-urgent")
     m.body = again_body(item, rec)
+    return m
+
+
+# -- the per-line flow notice ---------------------------
+
+def _flow_how(rec: dict) -> tuple[str, str]:
+    """(how the line flowed, in the notice's words; the short form for the subject)."""
+    f = rec.get("flow")
+    if not isinstance(f, dict):
+        return "No music was playing, so it was not held for a beat.", "played, no music"
+    if f.get("hold") not in (None, "none") and f.get("bar") is not None:
+        waited = float(f.get("waited_s") or 0)
+        song = f" of {_clip(f['song'], 80)}" if f.get("song") else ""
+        word = f'"{_clip(f["word"], 40)}"' if f.get("word") else "its stress"
+        how = (f"It was held {waited:.3f} s for bar {f['bar']} beat {f.get('beat') or 1}"
+               f"{song}, with {word} on the downbeat.")
+        return how, f"bar {f['bar']}, held {waited:.2f}s"
+    why = _clip(f.get("why") or "no reason recorded", 200)
+    return f"Music was playing, but it was spoken at once, off the beat: {why}.", "spoken at once"
+
+
+def flow_body(item: dict, rec: dict) -> str:
+    """How the line played and flowed, the line, its ``flow`` record, and why it came."""
+    how, _ = _flow_how(rec)
+    out = [f"Your line played in full. {how}", f"what:   {item.get('text') or ''}"]
+    if isinstance(rec.get("flow"), dict):
+        out.append(f"flow:   {json.dumps(rec['flow'])}")
+    dev = rec.get("device") or item.get("device") or "?"
+    out.append(f"utt {item.get('utt') or '?'} · device {dev} · queued "
+               f"{_hm(item.get('requested_ts') or item.get('requested_t'))} · played "
+               f"{_hm(time.time())}")
+    out.append("")
+    src = _clip(item.get("flow_notice_from") or "?", 32)
+    out.append(f"Sent because flow_notice is on (from {src}); it is off by default. "
+               + _NO_REPLY)
+    return "\n".join(out) + "\n"
+
+
+def flow_subject(item: dict, rec: dict) -> str:
+    """At most 69 characters: how it flowed, the first words quoted."""
+    _, head = _flow_how(rec)
+    head = _ascii(head + ": ")
+    return f'{head}"{_sclip(item.get("text"), max(SUBJECT_MAX - len(head) - 2, 1))}"'[:SUBJECT_MAX]
+
+
+def flow_message(item: dict, rec: dict, to: str, *, reply: bool) -> "Notice":
+    """The flow notice: ``Mouth-Notice: flow``, always ``Priority: non-urgent``."""
+    m = message(item, rec, to, reply=reply)
+    m.subject = flow_subject(item, rec)
+    m.headers["Mouth-Notice"] = "flow"
+    m.headers.setdefault("Priority", "non-urgent")
+    m.body = flow_body(item, rec)
     return m
 
 
@@ -649,19 +749,23 @@ class _Budget:
             self._roll(now)
             self.last = now
 
-    def send(self, addr: str, n: Notice) -> str:
+    def send(self, addr: str, n: Notice, **how) -> tuple[str, int]:
+        """(outcome, tries): N sent by ``_sendmail`` if the burst has budget left, else
+        ``failed: send budget spent`` and no try. The lock is never held across the
+        send, and the send is never cut short by what is left: the budget decides
+        only whether it starts. HOW: ``_sendmail``'s ``cmd`` and ``env``."""
         with self.lock:
             now = time.monotonic()
             self._roll(now)
-            left = BURST_BUDGET_S - self.spent
-            if left < BURST_MIN_S:
-                self.last = time.monotonic()
-                return "failed: send budget spent"
-            t0 = time.monotonic()
-            try:
-                return _sendmail(addr, n, min(SEND_TIMEOUT_S, left))
-            finally:
-                t1 = time.monotonic()
+            if BURST_BUDGET_S - self.spent < BURST_MIN_S:
+                self.last = now
+                return "failed: send budget spent", 0
+        t0 = time.monotonic()
+        try:
+            return _sendmail(addr, n, SEND_TIMEOUT_S, **how)
+        finally:
+            t1 = time.monotonic()
+            with self.lock:
                 self.spent += t1 - t0
                 self.last = t1
 
@@ -770,50 +874,223 @@ def _answer(stdout: bytes) -> dict:
     return {}
 
 
-def _sendmail(addr: str, n: Notice, timeout: float) -> str:
-    """Send N by ``message send``; ``sent <addr>`` or ``failed: ...``. Never falls back.
+def _error(addr: str, out: str) -> None:
+    """The one ``mouth: ERROR: notice to ...`` line on stderr (the service's log)."""
+    try:
+        print(f"mouth: ERROR: notice to {addr} {' '.join(out.split())}", file=sys.stderr,
+              flush=True)
+    except Exception:  # noqa: BLE001 - a log line must never stop the player
+        pass
+
+
+def _sendmail(addr: str, n: Notice, timeout: float, *, cmd: Optional[list] = None,
+              env: Optional[dict] = None) -> tuple[str, int]:
+    """Send N by ``message send``: (``sent <addr>`` or ``failed: ...``, tries). Never
+    falls back. A try that timed out is tried once more (``SEND_TRIES``), with the same
+    ``--message-id``; a refusal or a failure never is. CMD and ENV, when given, are the
+    command and environment resolved when the notice was decided.
 
     A failed send also writes one ERROR line to stderr (the service's log), so a
-    notice that never left is loud there, not only in the decision's outcome. Every
-    send tried, sent or failed, is counted for the notice alert (``_counted``); a fenced
-    process tries none, so it counts nothing."""
-    out, ok = _send_once(addr, n, timeout)
-    if ok is not True:
+    notice that never left is loud there, not only in its outcome. Each notice whose
+    send was tried is counted once for the notice alert (``_counted``), sent or failed,
+    however many tries it took; a fenced process tries none, so it counts nothing."""
+    tries = 0
+    while True:
+        tries += 1
+        out, ok, timed_out = _send_once(addr, n, timeout, cmd=cmd, env=env)
+        if not (timed_out and tries < SEND_TRIES):
+            break
         try:
-            print(f"mouth: ERROR: notice to {addr} {' '.join(out.split())}", file=sys.stderr,
-                  flush=True)
-        except Exception:  # noqa: BLE001 - a log line must never stop the player
+            print(f"mouth: notice to {addr} timed out after {timeout:.1f}s; trying once more "
+                  f"with the same Message-ID", file=sys.stderr, flush=True)
+        except Exception:  # noqa: BLE001
             pass
+    if ok is not True:
+        _error(addr, out)
     if ok is not None:
         _counted(ok)
-    return out
+    return out, (tries if ok is not None else 0)
 
 
-def _send_once(addr: str, n: Notice, timeout: float) -> tuple[str, Optional[bool]]:
-    """The one ``message send`` behind ``_sendmail``: (``sent <addr>`` or
-    ``failed: ...``, OK). OK is True for a send that went out, False for one that
-    failed (no binary, a refusal, a timeout, an OSError), and None when no send was
-    tried because this process is fenced."""
-    fenced = _fenced()
-    if fenced:
-        return f"failed: {fenced}"[:300], None
-    cmd, why = _sendmail_cmd()
+def _send_once(addr: str, n: Notice, timeout: float, *, cmd: Optional[list] = None,
+               env: Optional[dict] = None) -> tuple[str, Optional[bool], bool]:
+    """One try of ``message send``: (``sent <addr>`` or ``failed: ...``, OK, TIMED_OUT).
+    OK is True for a send that went out, False for one that failed (no binary, a
+    refusal, a timeout, an OSError), and None when no send was tried because this
+    process is fenced. TIMED_OUT is True only when the try was killed at TIMEOUT."""
     if cmd is None:
-        return f"failed: {why}"[:300], False
+        fenced = _fenced()
+        if fenced:
+            return f"failed: {fenced}"[:300], None, False
+        cmd, why = _sendmail_cmd()
+        if cmd is None:
+            return f"failed: {why}"[:300], False, False
     try:
-        p = subprocess.run([*cmd, *n.args()], input=n.body.encode("utf-8"), env=child_env(),
+        p = subprocess.run([*cmd, *n.args()], input=n.body.encode("utf-8"),
+                           env=child_env() if env is None else env,
                            capture_output=True, timeout=timeout, close_fds=True, check=False)
     except subprocess.TimeoutExpired:
-        return f"failed: message send timed out after {timeout:.1f}s", False
+        return f"failed: message send timed out after {timeout:.1f}s", False, True
     except OSError as e:
-        return f"failed: message send: {type(e).__name__}: {e}"[:200], False
+        return f"failed: message send: {type(e).__name__}: {e}"[:200], False, False
     got = _answer(p.stdout)
     if p.returncode == 0 and got.get("sent", "yes") == "yes":
-        return f"sent {addr}", True
+        return f"sent {addr}", True, False
     said = " ".join(str(got.get("message") or (p.stderr or b"").decode("utf-8", "replace")).split())
     kind = f" kind {got['kind']}" if got.get("kind") else ""
     out = f"failed: message send exit {p.returncode}{kind}"
-    return (out + (f": {said[-160:]}" if said else ""))[:300], False
+    return (out + (f": {said[-160:]}" if said else ""))[:300], False, False
+
+
+# -- the sender thread: notices go out off the player's thread ------------------------
+
+#: The outcome of a queued notice that never started because its process left.
+EXITED = "failed: not sent: the process exited first"
+
+
+@dataclass
+class _Job:
+    """One queued notice: the line, its said fields, where it goes, the mail, and the
+    command and environment resolved when it was decided."""
+    item: dict
+    rec: dict
+    to: str
+    n: Notice
+    cmd: list
+    env: dict
+
+
+class _Sender:
+    """One thread per process sends the queued notices, one at a time, in order. It
+    starts when a notice is queued and ends when the queue is empty."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.idle = threading.Condition(self.lock)
+        self.jobs: collections.deque = collections.deque()
+        self.busy: Optional[_Job] = None
+        self.thread: Optional[threading.Thread] = None
+        self.hooked = False
+
+    def put(self, job: _Job) -> None:
+        with self.lock:
+            self.jobs.append(job)
+            if not self.hooked:      # a process that leaves waits for its notices
+                atexit.register(_at_exit)
+                self.hooked = True
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, name="mouth-notice",
+                                               daemon=True)
+                self.thread.start()
+
+    def _run(self) -> None:
+        while True:
+            with self.lock:
+                if not self.jobs:
+                    self.thread = None
+                    self.idle.notify_all()
+                    return
+                job = self.busy = self.jobs.popleft()
+            try:
+                _send_job(job)
+            except Exception:  # noqa: BLE001 - one notice must never stop the next
+                pass
+            finally:
+                with self.lock:
+                    self.busy = None
+
+    def drain(self, timeout: Optional[float] = None) -> bool:
+        """Wait until every queued notice has ended; False if TIMEOUT came first."""
+        with self.lock:
+            return self.idle.wait_for(lambda: not self.jobs and self.busy is None, timeout)
+
+    def abandon(self) -> list:
+        """Take every notice not yet started off the queue, and return them."""
+        with self.lock:
+            left, self.jobs = list(self.jobs), collections.deque()
+            return left
+
+
+_SENDER = _Sender()
+_HELD = threading.local()
+
+
+def drain(timeout: Optional[float] = None) -> bool:
+    """Wait until every notice this process queued has ended (its ``event: notice`` row
+    written); False if TIMEOUT came first."""
+    return _SENDER.drain(timeout)
+
+
+@contextmanager
+def held():
+    """Notices queued on this thread inside the block start when it ends: ``_said``
+    writes its said row inside it, so the ``event: notice`` row always follows it."""
+    outer = getattr(_HELD, "jobs", None)
+    _HELD.jobs = []
+    try:
+        yield
+    finally:
+        jobs, _HELD.jobs = _HELD.jobs, outer
+        for job in jobs:
+            if outer is not None:
+                outer.append(job)
+            else:
+                _SENDER.put(job)
+
+
+def _queue(job: _Job) -> None:
+    jobs = getattr(_HELD, "jobs", None)
+    if jobs is not None:
+        jobs.append(job)
+    else:
+        _SENDER.put(job)
+
+
+def _send_job(job: _Job) -> None:
+    try:
+        out, tries = _BUDGET.send(job.to, job.n, cmd=job.cmd, env=job.env)
+    except Exception as e:  # noqa: BLE001 - the notice still gets its row
+        out, tries = f"failed: {type(e).__name__}: {e}"[:200], 0
+    _ended(job, out, tries)
+
+
+def _ended(job: _Job, outcome: str, tries: int) -> None:
+    """A queued notice's end: one log line, its ``event: notice`` row beside the said
+    row (the said line's utt), and the line's mail log entry. Never raises."""
+    item = job.item
+    _log(item, job.rec, job.to, outcome, tries)
+    try:
+        directory = Path(item["log_dir"]) if item.get("log_dir") else None
+        rec = heard.event("notice", utt=item.get("utt"), source="mouth", directory=directory,
+                          session=item.get("session"), agent=item.get("agent"), to=job.to,
+                          outcome=outcome, attempts=tries)
+    except Exception:  # noqa: BLE001 - a row that cannot be written must not stop the next
+        return
+    try:
+        from . import maillog
+
+        maillog.entry(item, "notice", rec)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _at_exit() -> None:
+    """At exit: wait for the queued notices, up to ``EXIT_WAIT_S``. One not started by
+    then is a failed notice, loudly: its ERROR line, its row, and the alert's count. One
+    still being sent is named on an ERROR line: it may yet go out."""
+    try:
+        if _SENDER.drain(EXIT_WAIT_S):
+            return
+        busy = _SENDER.busy
+        for job in _SENDER.abandon():
+            _error(job.to, EXITED)
+            _counted(False)
+            _ended(job, EXITED, 0)
+        if busy is not None:
+            _error(busy.to, "failed: the process exited while it was being sent; it may yet "
+                            "go out")
+    except Exception:  # noqa: BLE001 - leaving must never raise
+        pass
 
 
 # -- loud notice failures: one spoken alert per run of failed sends --------------
@@ -971,16 +1248,34 @@ def _counted(ok: bool) -> None:
 
 
 def deliver(item: dict, rec: dict, to: str, *, reply: bool, build=None) -> str:
-    return _BUDGET.send(to, (build or message)(item, rec, to, reply=reply))
+    """Queue the notice To TO and return ``pending <to>``; or, when nothing can be
+    sent from this process (fenced, or no ``message`` binary), ``failed: <why>`` at
+    once, with its ERROR line (a missing binary is also a failed notice). The mail,
+    the command and its environment are fixed now; only the send waits."""
+    cmd, why = _sendmail_cmd()
+    if cmd is None:
+        out = f"failed: {why}"[:300]
+        _error(to, out)
+        if not _fenced():
+            _counted(False)
+        return out
+    _queue(_Job(item=dict(item), rec=dict(rec), to=to,
+                n=(build or message)(item, rec, to, reply=reply), cmd=cmd, env=child_env()))
+    return f"pending {to}"
 
 
 # -- the hook ------------------------------------------------------------------
 
-def _log(item: dict, rec: dict, to: Optional[str], outcome: str) -> None:
-    """One log line per decision, on stderr: a CLI's stdout is its JSON."""
+def _log(item: dict, rec: dict, to: Optional[str], outcome: str,
+         attempts: Optional[int] = None) -> None:
+    """One log line per decision, and one more when a queued send ends (with its
+    ``attempts``), on stderr: a CLI's stdout is its JSON."""
     try:
-        print(json.dumps({"notice": item.get("utt"), "reason": rec.get("reason"), "to": to,
-                          "outcome": outcome[:200]}), file=sys.stderr, flush=True)
+        line = {"notice": item.get("utt"), "reason": rec.get("reason"), "to": to,
+                "outcome": outcome[:200]}
+        if attempts is not None:
+            line["attempts"] = attempts
+        print(json.dumps(line), file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1010,6 +1305,10 @@ def _ago(age: Optional[float]) -> str:
     return f"{age / 86400:.0f} d"
 
 
+#: The notice row of a cue's said row: never mailed (mouth.cues).
+CUE_QUIET = "none: a cue, never mailed"
+
+
 def _decide(item: dict, rec: dict, build=None) -> tuple[Optional[str], str]:
     if rec.get("reason") == "refused":
         # a record only. The refused mail's From, X-Session-From,
@@ -1020,6 +1319,9 @@ def _decide(item: dict, rec: dict, build=None) -> tuple[Optional[str], str]:
         # the host's own line: there is no sender to tell, and it says that mail is
         # failing, so no notice about it is ever sent
         return None, ALERT_QUIET
+    if item.get("cue"):
+        # a ding, not words (mouth.cues): a cut or expired one tells nobody anything
+        return None, CUE_QUIET
     if waiter(item):
         return None, "waiter"
     if _self_retract(item):
@@ -1045,7 +1347,9 @@ def _decide(item: dict, rec: dict, build=None) -> tuple[Optional[str], str]:
 
 
 def dropped(item: dict, fields: dict) -> str:
-    """Tell the sender of a dropped line; return where the notice went. Never raises."""
+    """Tell the sender of a dropped line; return the row's ``notice``: ``pending <addr>``
+    when its send is queued (``event: notice`` says how it ended), else the outcome
+    decided at once. Never raises."""
     return _notify(item, fields)
 
 
@@ -1058,10 +1362,23 @@ def again(item: dict, fields: dict) -> str:
     wakes), ``Mouth-Notice: again``. It goes To the line's own seat: its session
     box, else its agent box. A ``notice_to`` is never read here: the replay is
     the keeper's, never an outside sender's. The quiet rules, ``off``, the guards,
-    the burst budget and the send fence are ``dropped``'s own. Returns where
-    the note went, for the row's ``notice``. Never raises."""
+    the burst budget and the send fence are ``dropped``'s own. Returns the row's
+    ``notice``, as ``dropped`` does (``pending <addr>`` for a queued note). Never raises."""
     seat = {k: v for k, v in item.items() if k != "notice_to"}
     return _notify(seat, fields, build=again_message)
+
+
+def flowed(item: dict, fields: dict) -> str:
+    """Tell the sender how a line played in full and flowed, when its caller turned
+    ``flow_notice`` on (the item carries ``flow_notice: true``).
+
+    ``player._said`` calls it for a said row that is neither a drop nor a replay's:
+    those get ``dropped`` or ``again``, and a drop's body carries the ``flow`` record
+    instead. It goes where a drop's notice goes, ``Priority: non-urgent``,
+    ``Mouth-Notice: flow``. The quiet rules, ``off``, the guards, the burst budget and
+    the send fence are ``dropped``'s own. Returns the row's ``notice``, as ``dropped``
+    does. Never raises."""
+    return _notify(item, fields, build=flow_message)
 
 
 def _notify(item: dict, fields: dict, build=None) -> str:

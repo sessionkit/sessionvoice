@@ -245,7 +245,7 @@ def voices(d: Optional[Path] = None, sid: Optional[str] = None) -> dict:
 #: The keys a line reads from the cascade: one ``session settings`` run for all.
 LINE_KEYS = ("voice", "volume", "play_volume", "music_duck", "music_duck_level",
              "music_duck_restore_s", "normalize", "normalize_lufs", "lead_s",
-             "music_instrumental", "say_max_chars")
+             "music_instrumental", "say_max_chars", "flow_notice")
 
 BUILTIN_VOLUME = 100
 BUILTIN_DUCK = {"music_duck": True, "music_duck_level": 20, "music_duck_restore_s": 1.0}
@@ -273,6 +273,8 @@ BUILTIN_INSTRUMENTAL = {"music_instrumental": True}
 BUILTIN_SAY_MAX_CHARS = 300
 #: the caller's own switch for it, read at call time, as $MOUTH_ROOM_HOLD is
 INSTRUMENTAL_ENV = "MOUTH_MUSIC_INSTRUMENTAL"
+#: the caller's own switch for the per-line flow notice (``flow_notice_setting``)
+FLOW_NOTICE_ENV = "MOUTH_FLOW_NOTICE"
 #: the words that turn a boolean variable off (``hold._OFF``)
 _OFF = ("off", "0", "no", "false")
 #: ``mouth play URL``'s two switches, on unless turned off, read for a remote SOURCE
@@ -361,7 +363,7 @@ def _choice(choices: tuple):
 _CHECK = {"volume": _pct, "play_volume": _pct, "music_duck": _flag,
           "music_duck_level": _pct, "music_duck_restore_s": _secs,
           "normalize": _flag, "normalize_lufs": _lufs, "lead_s": _secs,
-          "music_instrumental": _flag, "say_max_chars": _max_chars,
+          "music_instrumental": _flag, "say_max_chars": _max_chars, "flow_notice": _flag,
           "play_remote": _flag, "play_cache": _flag,
           "play_queue": _choice(QUEUE_MODES), "play_find_matches": _choice(FIND_MATCHES)}
 
@@ -524,6 +526,23 @@ def instrumental_setting(*, flag: Optional[bool] = None, cascaded: Optional[dict
     return bool(v), src
 
 
+def flow_notice_setting(*, cascaded: Optional[dict] = None,
+                        d: Optional[Path] = None) -> tuple[bool, str]:
+    """(on, from) for whether a spoken line's sender is told how it played, with its
+    ``flow`` record (``notice.flowed``): off unless something turns it on.
+
+    Highest first: ``$MOUTH_FLOW_NOTICE`` (the caller's, at call time: ``off``, ``0``,
+    ``no``, ``false`` are off, any other non-empty value on), the caller's cascade
+    (session, seat, agent: ``mouth.flow_notice``), ``flow_notice`` in the host file,
+    off. ``from`` is 'env' | 'session' | 'seat' | 'agent' | 'settings' | 'builtin'. A
+    bad value in a layer is skipped."""
+    env = envnames.get(FLOW_NOTICE_ENV)
+    if env is not None and env.strip():
+        return env.strip().lower() not in _OFF, "env"
+    v, src = _resolve("flow_notice", cascaded or {}, settings(d))
+    return (False, "builtin") if v is None else (bool(v), src)
+
+
 #: The keys a ``mouth play`` of a remote URL reads from the cascade, in one
 #: ``cascade(sid, PLAY_URL_KEYS)`` run of its own: a path or a ``file://`` play reads
 #: none of them, so they are not ``LINE_KEYS``.
@@ -683,6 +702,9 @@ def played_file(item: dict) -> bool:
     """Whether ITEM is a PLAYED FILE (``mouth play``, a mail's sound): it names
     a ``file`` (or the ``file`` backend) and is not a say-again replay.
 
+    A cue (``cue``, :mod:`mouth.cues`) is a line too: a short WAV in the
+    speech lane, in step with the lines around it.
+
     A replay (``again_of``) plays a line's kept WAV, but it is a
     spoken line: it stays in the speech lane (never a bed), it is levelled as
     its voice is, it takes ``volume`` (not ``play_volume``) and no duck, and
@@ -690,7 +712,7 @@ def played_file(item: dict) -> bool:
     :func:`fill_item`, :func:`lead_setting` and ``level.for_line`` all ask
     it. It lives here, below them all, because ``bed`` imports this module.
     """
-    if not item or item.get("again_of"):
+    if not item or item.get("again_of") or item.get("cue"):
         return False
     return item.get("backend") == "file" or bool(item.get("file"))
 

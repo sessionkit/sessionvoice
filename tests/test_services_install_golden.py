@@ -33,6 +33,17 @@ under the temp HOME). ``<TMP>/home/Library/Logs/ears`` became ``<TMP>/home/.sess
 --fire-log, mlx-audio's --log-dir), and the install log's row, ``<TMP>/home/.sessionvoice/logs/
 install.log``, became ``<TMP>/home/.sessionkit/voice/log/install.log``. No other byte changed.
 
+A sixth deliberate change (voice priority, 26 Nov), re-captured and its diff read: the keeper's
+and the mouth's plists carry ``<key>ProcessType</key> <string>Interactive</string>``, in the
+written files of the three success cases and in the two dry runs' stdout. No other byte of any
+case changed.
+
+A seventh deliberate change (suite-parallel-green), made by hand with two replaces over the
+fixture: ``_norm`` masks the interpreter and its prefix before the root, so the golden holds
+whichever Python ran it (the checkout's .venv, or uv's own under ``uv run --with``).
+``<ROOT>/.venv/bin/python`` became ``<PY>`` and ``<ROOT>/.venv/bin:`` became
+``<PREFIX>/bin:``. No other byte changed.
+
 Two kinds of case:
 
 - **success** (every prerequisite present): rc, stdout, stderr and the bytes of every plist
@@ -63,9 +74,12 @@ CAPTURE = os.environ.get("EARS_INSTALL_GOLDEN_CAPTURE") == "1"
 
 
 def _norm(text: str, tmp: Path) -> str:
+    # The interpreter and its prefix go before the root: the python may live in the
+    # checkout's .venv or in uv's throwaway environment (`uv run --with`), and the
+    # golden must hold either.
     for real, mask in ((str(tmp.resolve()), "<TMP>"), (str(tmp), "<TMP>"),
-                       (str(services.ROOT), "<ROOT>"),
                        (sys.executable, "<PY>"), (sys.prefix, "<PREFIX>"),
+                       (str(services.ROOT), "<ROOT>"),
                        (f"gui/{os.getuid()}", "gui/<UID>")):
         text = text.replace(real, mask)
     return text

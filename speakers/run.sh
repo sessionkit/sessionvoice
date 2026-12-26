@@ -58,6 +58,9 @@ img=$(printf '%s\n' "$where" | sed -n 1p); bin=$(printf '%s\n' "$where" | sed -n
 if [ -n "$bin" ] && [ -f "$img" ]; then
   if cmp -s "$img" "$bin/$name" || { cp "$img" "$bin/$name.$$" && mv -f "$bin/$name.$$" "$bin/$name"; }; then
     run=$bin/$name
+    # uv's 3.12 loads libpython from ../lib beside the binary: give the copy the same one
+    for l in "${img%/*}"/../lib/libpython3*.dylib; do ln -sf "$l" "$bin/../lib/" || true; done
+    "$run" -c '' 2>/dev/null || { echo "run.sh: $run does not start; running as $py" >&2; run=$py; }
   else
     rm -f "$bin/$name.$$"; echo "run.sh: could not copy $img to $bin/$name; running as $py" >&2
   fi

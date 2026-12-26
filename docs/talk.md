@@ -245,6 +245,30 @@ below. The front door runs it; you never run it by hand.
   it serves, and that it answers its own uid only, trusts
   `X-Sessionkit-User` and does no pairing.
 
+## In a host's foot bar
+
+Opened as `?view=bar`, the page is one row for a host to frame at a bar's
+height (the Explorer's foot bar is the first host). The row is the newest
+line: a partial while it arrives, else the last turn or spoken line, with
+who said it and that line's shown and scanned ticks. Opened without the
+query the page is as it was, and none of this is drawn.
+
+- **A tap opens it.** The page shows its full view and posts
+  `{talk: "open"}` to its parent, which grows the frame. Close (in the
+  chips row) or Esc shows the row again and posts `{talk: "close"}`.
+- **The host may speak first.** It posts
+  `{talk: "view", view, bg, fg, muted}`: `view` is `bar` or `full`, and the
+  three colours, each a `#hex`, paint the row so it sits in the host's bar.
+  Anything else in the message is ignored, and so is a message from any
+  window but the parent.
+- **No word of the talk leaves the frame.** The page's messages carry only
+  `open` and `close`, so it posts them to any origin (`"*"`). The host
+  learns that Talk was opened, never what was said.
+- **Pairing is the page's own.** The frame is Talk at its own address, so
+  its cookie must reach it there: a host on the same site (the same host
+  name, any port) does; a host on another site needs the browser to send a
+  third-party cookie, which most do not.
+
 ## What it reads
 
 Read-only; talk writes none of these.

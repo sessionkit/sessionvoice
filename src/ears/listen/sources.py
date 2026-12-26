@@ -35,6 +35,8 @@ FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000  # 480
 FRAME_S = FRAME_MS / 1000.0
 # A mic's close() waits this long for PortAudio, then the capture goes on.
 CLOSE_WAIT_S = 2.0
+# A call's ear-leg reader waits on its socket this long at a time, then checks for close().
+READ_POLL_S = 0.25
 
 
 class SourceError(RuntimeError):
@@ -44,12 +46,22 @@ class SourceError(RuntimeError):
 class Source(Protocol):
     name: str  # "mic" or "file" (the line's `source`)
     device: str  # the line's `device`
+    # Optional: a live source may also carry ``arrived``, the wall time
+    # (epoch seconds) the END of the frame it last yielded came in, taken where the
+    # audio enters the process. The capture re-anchors its audio clock to it.
 
     def frames(self) -> Iterator[np.ndarray]:
         ...
 
     def close(self) -> None:
         ...
+
+
+def _frame_arrived(block_arrived: float, after: int) -> float:
+    """When the end of a frame came in: its block's arrival, less the ``after`` samples
+    of that block still buffered behind the frame (they came in with it, so the frame's
+    own end was that much earlier)."""
+    return block_arrived - after / SAMPLE_RATE
 
 
 class ArraySource:
@@ -230,16 +242,21 @@ class MicSource:
     realtime = True  # stream time is wall time: the capture stamps audio_ts
 
     def __init__(self, device: Optional[int | str] = None, *, stall_s: float = 5.0,
-                 close_wait_s: float = CLOSE_WAIT_S) -> None:
+                 close_wait_s: float = CLOSE_WAIT_S, clock=time.time) -> None:
         self._device_arg, self.device = resolve_input_device(device)
+        # The wall time the end of the last frame yielded came in, read
+        # by the callback as each block lands. Audio CoreAudio skips without flagging an
+        # overflow still shows here, as a block that came in late.
+        self.arrived: Optional[float] = None
+        self._clock = clock
         self.stall_s = stall_s
         self.close_wait_s = close_wait_s
         self.close_timed_out = False
-        # Blocks PortAudio dropped because its callback ran late. Dropped audio does
-        # not advance stream time, so after one every audio_ts reads early: the capture puts the
-        # count on each heartbeat, so the lag it shows can be distrusted.
+        # Blocks PortAudio said it dropped because its callback ran late. The field's
+        # losses never showed here: the capture re-anchors on ``arrived``, and
+        # this count rides each heartbeat and gap event for what it is worth.
         self.input_overflows = 0
-        self._q: "queue.Queue[np.ndarray]" = queue.Queue()
+        self._q: "queue.Queue[tuple[np.ndarray, float]]" = queue.Queue()  # (block, arrived)
         self._stream = None
         self._rate = SAMPLE_RATE
         self._closed = False
@@ -248,9 +265,10 @@ class MicSource:
         sd = _sd()
 
         def callback(indata, frames, time_info, status):  # noqa: ARG001
+            arrived = self._clock()  # first: the block is in, whatever the queue does next
             if status and status.input_overflow:
                 self.input_overflows += 1
-            self._q.put(indata[:, 0].copy())
+            self._q.put((indata[:, 0].copy(), arrived))
 
         last_exc: Optional[Exception] = None
         default_rate = int(sd.query_devices(self._device_arg, kind="input")["default_samplerate"])
@@ -276,7 +294,7 @@ class MicSource:
         buf = np.zeros(0, dtype=np.int16)
         while not self._closed:
             try:
-                block = self._q.get(timeout=self.stall_s)
+                block, arrived = self._q.get(timeout=self.stall_s)
             except queue.Empty:
                 if self._closed:
                     return
@@ -285,6 +303,7 @@ class MicSource:
                 block = _resample(block, self._rate)
             buf = np.concatenate([buf, block])
             while len(buf) >= FRAME_SAMPLES:
+                self.arrived = _frame_arrived(arrived, len(buf) - FRAME_SAMPLES)
                 yield buf[:FRAME_SAMPLES]
                 buf = buf[FRAME_SAMPLES:]
 
@@ -437,8 +456,15 @@ class CallSource:
     realtime = True  # the bot sends frames as heard, DTX filled: stream time is wall time
 
     def __init__(self, call: Optional[int] = None, *, stall_s: float = 10.0,
-                 socks: Optional[list[str]] = None) -> None:
+                 socks: Optional[list[str]] = None, clock=time.time) -> None:
         self.stall_s = stall_s
+        # The wall time the end of the last frame yielded came in, read as
+        # each audio message is read off the ear leg, on a reader thread of its own
+        # (``_pump``). The bot queues up to 5 s for a listener that is slow to read, so
+        # a read on the frame loop's thread would stamp a loop that is behind its
+        # audio as audio that came in late: a backlog taken for loss, hidden from lag_s.
+        self.arrived: Optional[float] = None
+        self._clock = clock
         self._sock: Optional[socket.socket] = None
         self._rest = b""
         self._closed = False
@@ -469,44 +495,80 @@ class CallSource:
         if int(reply.get("rate", SAMPLE_RATE)) != SAMPLE_RATE:
             s.close()
             raise SourceError(f"{self.device}: rate {reply.get('rate')}, not {SAMPLE_RATE}")
+        # the reader waits a poll at a time and checks for close() between: on macOS
+        # shutdown() does not always wake a waiting recv, and a reader left in it would
+        # hold the socket close() closed until stall_s ran out
+        s.settimeout(min(READ_POLL_S, self.stall_s))
         self._sock, self._rest = s, rest
 
     def _read(self, n: int) -> bytes:
+        sock, quiet_since = self._sock, time.monotonic()
         while len(self._rest) < n:
+            if self._closed or sock is None:
+                return b""
             try:
-                chunk = self._sock.recv(65536)
-            except socket.timeout:
+                chunk = sock.recv(65536)
+            except socket.timeout:  # a poll: the stall is the quiet since the last chunk
                 if self._closed:
                     return b""
-                raise SourceError(f"{self.device} delivered no audio for {self.stall_s:.0f}s")
+                if time.monotonic() - quiet_since >= self.stall_s:
+                    raise SourceError(f"{self.device} delivered no audio for {self.stall_s:.0f}s")
+                continue
             except OSError:
                 return b""
+            quiet_since = time.monotonic()
             if not chunk:
                 return b""
             self._rest += chunk
         out, self._rest = self._rest[:n], self._rest[n:]
         return out
 
+    def _pump(self, q: "queue.Queue[tuple]") -> None:
+        """The ear leg's reader, on its own thread, like the mic's callback: each audio
+        message is queued with the time it was read, so its arrival is when the bot sent
+        it, not when the frame loop got to it. The queue ends with ``("end", reason)``
+        or ``("error", exc)``."""
+        try:
+            while not self._closed:
+                head = self._read(5)
+                if len(head) < 5:
+                    break
+                kind, n = head[:1], struct.unpack(">I", head[1:])[0]
+                payload = self._read(n) if n else b""
+                if n and len(payload) < n:
+                    break
+                if kind == b"E":
+                    q.put(("end", payload.decode(errors="replace") or "call-ended", None))
+                    return
+                if kind != b"A" or n % 2:
+                    raise SourceError(f"{self.device}: bad frame {kind!r} of {n} bytes")
+                q.put(("audio", np.frombuffer(payload, dtype="<i2").astype(np.int16), self._clock()))
+        except Exception as exc:  # handed to the frame loop's thread, raised there
+            if not self._closed:
+                q.put(("error", exc, None))
+                return
+        q.put(("end", "eof", None))
+
     def frames(self) -> Iterator[np.ndarray]:
         self._open()
+        q: "queue.Queue[tuple]" = queue.Queue()
+        threading.Thread(target=self._pump, args=(q,), name=f"ear-leg-{self.device}", daemon=True).start()
         buf = np.zeros(0, dtype=np.int16)
         while not self._closed:
-            head = self._read(5)
-            if len(head) < 5:
-                self.ended = self.ended or "eof"
+            try:
+                # a short wait, so a close() from another thread ends this loop at once;
+                # the reader ends within its own poll (READ_POLL_S)
+                kind, data, arrived = q.get(timeout=READ_POLL_S)
+            except queue.Empty:
+                continue
+            if kind == "error":
+                raise data
+            if kind == "end":
+                self.ended = self.ended or data
                 return
-            kind, n = head[:1], struct.unpack(">I", head[1:])[0]
-            payload = self._read(n) if n else b""
-            if n and len(payload) < n:
-                self.ended = self.ended or "eof"
-                return
-            if kind == b"E":
-                self.ended = payload.decode(errors="replace") or "call-ended"
-                return
-            if kind != b"A" or n % 2:
-                raise SourceError(f"{self.device}: bad frame {kind!r} of {n} bytes")
-            buf = np.concatenate([buf, np.frombuffer(payload, dtype="<i2").astype(np.int16)])
+            buf = np.concatenate([buf, data])
             while len(buf) >= FRAME_SAMPLES:
+                self.arrived = _frame_arrived(arrived, len(buf) - FRAME_SAMPLES)
                 yield buf[:FRAME_SAMPLES]
                 buf = buf[FRAME_SAMPLES:]
 

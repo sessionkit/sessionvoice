@@ -9,19 +9,20 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
 from pathlib import Path
 
 import pytest
+from tests._shorttmp import short_tmp
 
 KEEPER = Path(__file__).resolve().parents[1] / "keeper" / "ears-keeper.sh"
 
 
 def _functions() -> str:
     s = KEEPER.read_text()
-    return s[s.index("CAPTURE_PAT="):s.index("start_capture() {")]
+    return (s[s.index('conf_text=""'):s.index("# --- decisions")]    # room_on_call's ears.json
+            + s[s.index("CAPTURE_PAT="):s.index("start_capture() {")])
 
 
 @pytest.fixture
@@ -60,11 +61,12 @@ def _pids(lines: str) -> set:
 def short_dir():
     """A dir under /tmp, not tmp_path: foreign_captures cuts each argv at 160 characters, and
     a long basetemp or TMPDIR (184 characters, measured) pushed a pid in tmp_path past the cut."""
-    d = Path(tempfile.mkdtemp(dir="/tmp"))
+    d = Path(short_tmp("tmp"))
     yield d
     shutil.rmtree(d)
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_room_capture_is_the_keepers_not_call_tap_nor_call_leg(fake, short_dir):
     room = fake("--source", "mic", "--device", "airpods", "--stop-file", "/r/STOP-capture-keeper-203400")
     # The tap's argv holds the room's pid digits, as a checkout path can. They go in the
@@ -100,6 +102,7 @@ def test_call_tap_alone_is_no_room_capture(fake):
     assert _run(fake.pat, "capture_running && echo yes || echo no") == "no"
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_old_keepers_capture_is_still_adopted(fake):
     """The live capture today was started by the old keeper, stop file in another dir."""
     room = fake("--source", "mic", "--device", "airpods",
@@ -124,12 +127,14 @@ def test_no_call_no_gate(fake, tmp_path):
     assert _run_conf(fake.pat, "call_live", tmp_path / "none.json") == ""
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_call_capture_is_a_live_call(fake, tmp_path):
     fake("--source", "mic", "--device", "airpods", "--stop-file", "/r/STOP-capture-keeper-203400")
     fake("--source", "call:54681", "--heartbeat", "15")
     assert _run_conf(fake.pat, "call_live", tmp_path / "none.json") == "call:54681"
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_two_calls_are_both_named(fake, tmp_path):
     fake("--source", "call:5")
     fake("--source", "call:7")
@@ -150,6 +155,7 @@ def test_room_on_call_true_keeps_both(fake, tmp_path):
 
 
 @pytest.mark.parametrize("text", ['{"room_on_call": false}', '{"room_on_call": "yes"}', "not json", "[]"])
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_anything_but_true_keeps_the_gate(fake, tmp_path, text):
     """Fail closed: only an explicit JSON true turns the gate off."""
     conf = tmp_path / "ears.json"
@@ -178,6 +184,7 @@ def test_a_published_call_is_live_with_no_capture(fake, tmp_path):
     assert _run_conf(fake.pat, "call_live", tmp_path / "none.json") == "call:3081"
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_published_and_captured_merge_sorted_once(fake, tmp_path):
     fake("--source", "call:7")
     fake("--source", "call:3081")

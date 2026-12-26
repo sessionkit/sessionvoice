@@ -88,7 +88,7 @@ def test_an_installed_stt_agent_keeps_its_plain_state(sx, fence, capsys):
     _conf(fence, {"final": {"url": SPEECH}})
     services.AGENTS.mkdir(parents=True, exist_ok=True)
     (services.AGENTS / "dev.sessionkit.voice.ears-stt.plist").write_text("<plist/>")
-    assert _stt_rows(capsys) == ["stt    loaded, not running"]
+    assert _stt_rows(capsys) == [f"stt    {services.NOT_LOADED}"]   # its plist alone: launchd has no such job here
 
 
 def test_other_rows_keep_plain_not_installed(sx, fence, capsys):

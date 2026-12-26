@@ -154,6 +154,7 @@ def test_pairing_over_the_socket_at_host_localhost_sets_the_cookie(unix, room):
     assert status == 403 and "set-cookie" not in hd
 
 
+@pytest.mark.needs_localhost
 def test_the_tcp_listener_still_refuses_localhost_pairing(room):
     """The exemption is the socket's alone: over TCP, Host localhost stays refused (T7b)."""
     server.configure()

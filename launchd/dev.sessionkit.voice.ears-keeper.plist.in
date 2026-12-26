@@ -50,6 +50,8 @@
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
+  <!-- voice keeps up in real time: an app's priority, not launchd's utility cap (ears.services.VOICE_JOBS) -->
+  <key>ProcessType</key><string>Interactive</string>
   <key>ThrottleInterval</key><integer>10</integer>
   <key>AbandonProcessGroup</key><true/>
   <key>StandardOutPath</key><string>@EARS_LOG_DIR@/ears-keeper.log</string>

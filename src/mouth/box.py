@@ -186,15 +186,42 @@ def _admits(sender: str) -> tuple:
     return in_allow, at == f"@{host}" or at.startswith(f"@{host}."), extra
 
 
-def allowed(sender: str) -> bool:
-    """A From on this host (``@<host>``, ``@<host>.<tailnet>``) or in $MOUTH_MAIL_ALLOW.
+def realms(d: Optional[Path] = None) -> tuple:
+    """The other realms whose senders may speak: ``$MOUTH_MAIL_REALMS`` (comma-separated;
+    set but empty is none, and the file is not read), else the list ``realms`` in the host
+    settings file. Each a domain, lower-cased, without a leading ``@``."""
+    env = envnames.get("MOUTH_MAIL_REALMS")
+    if env is not None:
+        named = env.split(",")
+    else:
+        from . import voices
 
-    With an operator block (``session operator``): on this host or privileged,
-    AND in ALLOW when ALLOW is set. ALLOW then only narrows; it never adds."""
+        v = voices.settings(d).get("realms")
+        named = [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+    return tuple(r for r in (x.strip().lower().removeprefix("@") for x in named) if r)
+
+
+def in_realm(sender: str, d: Optional[Path] = None) -> bool:
+    """SENDER's domain is a listed realm (``realms``), exactly: no subdomain of one."""
+    _, at, domain = sender.rpartition("@")
+    return bool(at) and domain.lower() in realms(d)
+
+
+def allowed(sender: str) -> bool:
+    """Who may SPEAK, from the From. ``host`` is this one (``@<host>``,
+    ``@<host>.<tailnet>``), ``realm`` a domain in ``realms``, ALLOW ``$MOUTH_MAIL_ALLOW``.
+
+        no operator block:        in ALLOW or host or realm
+        operator block, no ALLOW: host or realm or privileged
+        operator block and ALLOW: (host or realm or privileged) and in ALLOW
+
+    With an operator block (``session operator``), ALLOW only narrows; it never adds.
+    A realm admits speech alone: it makes no sender privileged, and what a line may
+    make the mouth do is still ``_trust``'s."""
     in_allow, on_host, extra = _admits(sender)
     if not operator_config.current().privileged:
-        return in_allow or on_host                                    # unconfigured: today
-    ok = on_host or operator_config.is_privileged(sender, _host())
+        return in_allow or on_host or in_realm(sender)
+    ok = on_host or in_realm(sender) or operator_config.is_privileged(sender, _host())
     return ok and (in_allow or not extra)
 
 

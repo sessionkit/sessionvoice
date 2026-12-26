@@ -48,6 +48,11 @@ else 0 (each file made, or already there).
 **JSON lines**, one per file: ``file`` (the real path), ``state`` (``made``, ``present``,
 ``refused`` or ``failed``), ``sidecar``, and ``verdict``, ``split_s`` and ``outputs``
 when made, or ``detail`` when it was not.
+
+**The beat map.** Once a split is made, ``mouth split`` fits the song's beat map from the
+new drum stem (:mod:`mouth.beats`) and adds ``beats`` to the line: ``made`` with its
+``bpm``, or ``refused`` or ``failed`` with ``beats_detail``. A map that cannot be made
+never fails the split or changes its exit code.
 """
 
 from __future__ import annotations
@@ -315,8 +320,12 @@ def decode_argv(path: Path) -> list[str]:
 
 
 def _lower() -> None:
-    """In the child, before exec: run below the audio threads."""
-    os.nice(NICE)
+    """In the child, before exec: run below the audio threads. Where a sandbox refuses a
+    priority call, the child runs at its parent's priority rather than not at all."""
+    try:
+        os.nice(NICE)
+    except OSError:
+        pass
 
 
 def _separate(path: Path, out_dir: Path, timeout: float) -> dict:
@@ -624,6 +633,10 @@ def main(files, force: bool = False, out=None, err=None) -> int:
     worst = EXIT_OK
     for f in files:
         code, line = split_file(f, force=force)
+        if code == EXIT_OK and line.get("state") == "made":
+            from . import beats   # the beat map, from the drum stem just made: never fails a split
+
+            line.update(beats.after_split(line.get("file") or f))
         print(json.dumps(line, ensure_ascii=False), file=out, flush=True)
         if code != EXIT_OK:
             word = "REFUSED" if code == EXIT_REFUSED else "FAILED"

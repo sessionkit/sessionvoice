@@ -83,6 +83,13 @@ consumed fell from 66.8 to 42 a second while the link stayed clean.
 **Remedy.** Take the load off: stop the music, launch nothing heavy (see the
 remedies in order, below).
 
+**The buffer that hides a late callback.** The mouth opens its device stream
+with 0.2 s of buffer (`DeviceOut.latency_s`), so the callback can run up to
+0.2 s late before the device plays a gap. PortAudio's own default was 15-25 ms
+on MacBook Air Speakers, and a busy host (a Time Machine backup, Teams) ran
+past it. `MOUTH_DEVICE_LATENCY_S` sets it, in seconds; unset or empty is 0.2.
+More buffer hides longer stalls, and a barge-in cut lands that much later.
+
 ### Cause 2: a clone voice streams slower than real time
 
 **Symptom.** A clone voice chops and a kokoro voice does not. On 2030-06-09
@@ -317,6 +324,7 @@ within 15 s:
 **The cases it does not check**, each one line, the exit unchanged:
 
     mic    not checked: listening is off; install with --listen to check now
+    mic    not checked: the room mic is off in ears.json ("room": false)
     mic    not checked: EARS_MIC_CHECK_S=0
     mic    not checked: this Mac has no microphone (no audio input device)
     mic    not checked: a call is live, so the room mic is off until it ends
@@ -328,6 +336,8 @@ within 15 s:
 - Listening off comes first. On a fresh install without `--listen`, a Mac
   with no input device prints the listening-off line, not the
   no-microphone one.
+- `"room": false` turns off the room's capture alone, and `--listen` does not
+  turn it on. Set `"room": true` in `ears.json`, then run the check again.
 - A hand-made keeper (`LABEL` is its launchd label) is not checked because
   install did not load it. `--listen` still turned listening on: the hand-made
   keeper reads the same `ears.json`.

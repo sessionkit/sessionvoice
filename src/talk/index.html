@@ -17,10 +17,11 @@
 <title>Talk</title>
 <!-- Framed (inside Settings' shell) before the first paint, so Talk's own title row never flashes.
      It carries an id, so the page's main script stays the first script tag with none. -->
-<script id="framed">try { if (window.self !== window.top) document.documentElement.classList.add("framed"); } catch (e) { document.documentElement.classList.add("framed"); }</script>
+<script id="framed">try { if (window.self !== window.top) document.documentElement.classList.add("framed"); } catch (e) { document.documentElement.classList.add("framed"); }
+if (/(?:^\?|&)view=bar(?:&|$)/.test(location.search)) document.documentElement.classList.add("bar");   // the bar view: one row, for a host's foot bar</script>
 <style>
   /* Settings' tokens, so Talk sits in the same family as Home and Settings */
-  :root { --bg:#f2f2f7; --card:#fff; --fg:#1c1c1e; --muted:#8e8e93; --line:#e5e5ea; --on:#34c759;
+  :root { color-scheme:light dark; --bg:#f2f2f7; --card:#fff; --fg:#1c1c1e; --muted:#8e8e93; --line:#e5e5ea; --on:#34c759;
           --tint:#007aff; --me:#007aff; --them:#e9e9eb; --themfg:#1c1c1e; --glass:rgba(242,242,247,.8); }
   @media (prefers-color-scheme: dark) {
     :root { --bg:#000; --card:#1c1c1e; --fg:#f2f2f7; --muted:#8e8e93; --line:#38383a; --on:#30d158;
@@ -133,6 +134,24 @@
   .pairing input { flex:1; min-width:0; border:1px solid var(--line); background:var(--bg); color:var(--fg); border-radius:10px; padding:8px 10px; font:inherit }
   .pairing button { border:0; background:var(--tint); color:#fff; border-radius:10px; padding:8px 14px; font:inherit; cursor:pointer }
   .pairing .why { color:#ff3b30 }
+  /* THE BAR VIEW (?view=bar): Talk as one row in a host's foot bar. The host frames the page at the
+     bar's height and grows the frame when the row is tapped (the script's bar-view block). The row
+     takes the host's colours when it hands them over (--bbg, --bfg, --bmuted); else Talk's own. */
+  .barrow, .shut { display:none }
+  .bar, .bar body { background:var(--bbg, var(--bg)); overflow:hidden }
+  .bar header, .bar main, .bar .jump, .bar .pairing { display:none }
+  .bar .barrow { display:flex; align-items:center; gap:9px; width:100%; height:100vh; height:100dvh; padding:0 12px; margin:0; border:0;
+                 background:none; color:var(--bfg, var(--fg)); font:inherit; font-size:.875rem; text-align:left; cursor:pointer }
+  .barrow .live, .barrow .bwho, .barrow .bup { flex:none }
+  .barrow .bwho { font-weight:600 }
+  .barrow .btxt { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .barrow.partial .btxt { color:var(--bmuted, var(--muted)); font-style:italic }
+  .barrow .rc { flex:none; margin:0; max-width:40%; white-space:nowrap; overflow:hidden; color:var(--bmuted, var(--muted)) }
+  .barrow .bup { color:var(--bmuted, var(--muted)); font-size:.7rem }
+  .barrow:focus-visible { outline:2px solid var(--tint); outline-offset:-2px }
+  /* Close: only on the full view of a page that was opened as a bar; it sends the host back to the row */
+  .shut { border:0; background:var(--card); color:var(--fg); border-radius:14px; padding:4px 11px; font:inherit; font-size:.8rem; cursor:pointer; flex:none }
+  .shut:not([hidden]) { display:inline-flex }
 /* WhatsApp's ticks: one grey tick = its waker
    scanned the line (delivered), two coloured ticks = the seat was shown it (read) */
 .rc span.scan::before { content:"\2713 "; color:var(--muted); font-weight:700 }
@@ -142,8 +161,9 @@
 <body>
 <header>
   <div class="hd"><h1>Talk</h1><span class="st"><span class="live" id="live"></span><span id="status">connecting</span></span><a class="call" id="call" target="_blank" rel="noopener noreferrer" hidden title="Join the call" aria-label="Join the call">&#x1F4DE;</a><a class="set" id="set" hidden title="Settings">Settings</a></div>
-  <div class="chips" id="chips"><button class="chip on" data-a="all">Everyone</button><div class="agents" id="agents"></div><button class="chip dbg" id="dbg" hidden title="every partial, who it reached, and the turn detector's score at each pause">Debug</button></div>
+  <div class="chips" id="chips"><button class="chip on" data-a="all">Everyone</button><div class="agents" id="agents"></div><button class="chip dbg" id="dbg" hidden title="every partial, who it reached, and the turn detector's score at each pause">Debug</button><button class="shut" id="shut" type="button" hidden title="Back to the bar (Esc)">Close</button></div>
 </header>
+<button class="barrow" id="bar" type="button" title="Open Talk"><span class="live"></span><b class="bwho">Talk</b><span class="btxt"></span><span class="rc"></span><span class="bup" aria-hidden="true">&#9652;</span></button>
 <section class="pairing" id="pairing" hidden>
   <h2>Pair this browser</h2>
   <p>This browser is not paired with Talk. On the host, run <code>talk pair</code> and open the link it prints here, or paste the link (or its token) below.</p>
@@ -342,6 +362,7 @@ function liveClock() {   // a long turn shows it is still arriving: "speaking 0:
 setInterval(liveClock, 1000);
 function status(txt) {   // framed: words only when NOT live; the shell's strip already says the rest
   document.getElementById("status").textContent = txt || (framed ? "" : mic ? `live · listening on ${mic}` : "live");
+  drawBar();
 }
 if (framed) {   // the status and the phone button join the chips row, at its end
   const row = document.getElementById("chips");
@@ -358,6 +379,49 @@ document.getElementById("chips").addEventListener("click", e => {
 const jump = document.getElementById("jump");
 jump.onclick = () => { scrollTo(0, document.body.scrollHeight); jump.classList.remove("on"); };
 addEventListener("scroll", () => { if (atBottom()) jump.classList.remove("on"); });
+
+// -- the bar view (?view=bar): Talk as one row in a host's foot bar ----------------------
+// A host (the Explorer) frames this page at bar height. The row is the newest line: a partial
+// while it arrives, else the last turn or spoken line, with who said it and its ticks. A tap
+// shows the full view and tells the host to grow the frame ({talk:"open"}); Close or Esc shows
+// the row and tells it to shrink ({talk:"close"}). The host may say which itself
+// ({talk:"view", view}) and hand the row three colours. No message carries a word of the talk,
+// so the target origin is "*". Only the parent is listened to, and all it can change is the
+// view and those colours (each checked as a #hex).
+const root = document.documentElement, bar = document.getElementById("bar"), shut = document.getElementById("shut");
+const host = framed ? window.parent : null;
+const guest = root.classList.contains("bar");   // opened as a bar: Close and Esc go back to it
+const HEX = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+function drawBar() {
+  if (!root.classList.contains("bar")) return;
+  const all = log.querySelectorAll(".msg"), m = partialEl || all[all.length - 1];
+  const who = bar.querySelector(".bwho"), txt = bar.querySelector(".btxt"), rc = bar.querySelector(".rc");
+  bar.querySelector(".live").classList.toggle("on", document.getElementById("live").classList.contains("on"));
+  bar.classList.toggle("partial", !!m && m === partialEl);
+  if (!m) { who.textContent = "Talk"; who.style.color = ""; txt.textContent = document.getElementById("status").textContent; rc.innerHTML = ""; return; }
+  const b = m.querySelector(".b").cloneNode(true); b.querySelectorAll(".tag, .dots").forEach(x => x.remove());
+  who.textContent = m.querySelector(".who").textContent; who.style.color = m.dataset.a === ME || !m.dataset.a ? "" : agent(m.dataset.a).c;
+  txt.textContent = b.textContent;
+  const ticks = m.querySelector(".rc"); rc.innerHTML = ticks ? ticks.innerHTML : "";
+}
+function setView(v) {
+  root.classList.toggle("bar", v === "bar");
+  if (v === "bar") drawBar(); else scrollTo(0, document.body.scrollHeight);
+}
+function shutView() {   // back to the row, on a page that was opened as one
+  if (!guest || root.classList.contains("bar")) return;
+  setView("bar"); if (host) host.postMessage({talk: "close"}, "*");
+}
+bar.addEventListener("click", () => { setView("full"); if (host) host.postMessage({talk: "open"}, "*"); });
+shut.addEventListener("click", shutView);
+shut.hidden = !guest;
+addEventListener("keydown", e => { if (e.key === "Escape") shutView(); });
+addEventListener("message", e => {
+  if (!host || e.source !== host) return;
+  const d = e.data; if (!d || typeof d !== "object" || d.talk !== "view") return;
+  for (const k of ["bg", "fg", "muted"]) if (typeof d[k] === "string" && HEX.test(d[k])) root.style.setProperty("--b" + k, d[k]);
+  if (d.view === "bar" || d.view === "full") setView(d.view);
+});
 
 function connect() {
   if (es) es.close();
@@ -381,8 +445,8 @@ function connect() {
     document.getElementById("live").classList.add("on"); status();
   });
   es.addEventListener("state", e => { const s = JSON.parse(e.data); receipts = s.receipts || {}; presence = s.presence || {}; ride = s.ride || {};
-    drawPresence(); document.querySelectorAll(".msg.me[data-off]").forEach(tick); document.querySelectorAll(".dbgrow[data-seq]").forEach(rk); });
-  es.onmessage = e => { const was = atBottom(); add(JSON.parse(e.data)); stick(was); };
+    drawPresence(); document.querySelectorAll(".msg.me[data-off]").forEach(tick); document.querySelectorAll(".dbgrow[data-seq]").forEach(rk); drawBar(); });
+  es.onmessage = e => { const was = atBottom(); add(JSON.parse(e.data)); stick(was); drawBar(); };
   es.onerror = () => {
     document.getElementById("live").classList.remove("on"); status("reconnecting");
     // A non-200 (the proxy's 502 while the server is restarting at a handover, or talk's 403

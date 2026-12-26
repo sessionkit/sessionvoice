@@ -19,6 +19,7 @@ import pytest
 from ears import message_bin
 from mouth import box, notice
 from tests import env_fence
+from test_mouth_notice import dropped_now
 
 FAKE = Path(__file__).parent / "fixtures" / "fake_sendmail.py"
 STUB = " ".join(shlex.quote(x) for x in (sys.executable, str(FAKE)))
@@ -80,7 +81,7 @@ def test_an_explicit_sendmail_still_wins_and_is_never_swapped(service, monkeypat
     ran = []
     monkeypatch.setattr(notice.subprocess, "run",
                         lambda argv, *a, **k: ran.append(argv) or REAL_RUN(argv, *a, **k))
-    assert notice.dropped(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
+    assert dropped_now(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
     assert ran[0][:2] == [sys.executable, str(FAKE)]
 
 
@@ -125,7 +126,7 @@ def _errors(err: str) -> list:
 
 def test_a_send_that_exits_nonzero_writes_one_error_line(service, item, capsys):
     install("#!/bin/sh\necho 'no such box' >&2\nexit 3\n")
-    out = notice.dropped(item, {"reason": "error", "cut": True})
+    out = dropped_now(item, {"reason": "error", "cut": True})
     assert out == "failed: message send exit 3: no such box"
     assert _errors(capsys.readouterr().err) == [
         f"mouth: ERROR: notice to ivy@{notice._host()} failed: message send exit 3: no such box"]
@@ -144,5 +145,5 @@ def test_a_missing_message_writes_one_error_line_per_notice(service, item, capsy
 
 def test_a_sent_notice_writes_no_error_line(service, item, monkeypatch, capsys):
     monkeypatch.setenv("MOUTH_SENDMAIL", STUB)
-    assert notice.dropped(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
+    assert dropped_now(item, {"reason": "error", "cut": True}) == f"sent ivy@{notice._host()}"
     assert _errors(capsys.readouterr().err) == []

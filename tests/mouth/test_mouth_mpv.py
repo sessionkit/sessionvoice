@@ -25,12 +25,12 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 import pytest
+from tests._shorttmp import short_tmp
 from test_mouth import box, lines, run_player, say  # noqa: F401 - fixtures
 
 from mouth import mpv
@@ -46,7 +46,7 @@ class FakeMpv:
     COMMANDS = ("get_property", "set_property")
 
     def __init__(self, volume=70.0, *, events=False, reply=True, raw=None):
-        self.dir = tempfile.mkdtemp(prefix="mpv-", dir="/tmp")   # AF_UNIX paths are short
+        self.dir = short_tmp("mpv-")   # AF_UNIX paths are short
         self.path = os.path.join(self.dir, "mpv.sock")
         self.props = {"volume": volume}
         self.events, self.reply, self.raw = events, reply, raw
@@ -178,7 +178,7 @@ def test_no_socket_is_no_volume_and_a_set_does_nothing(tmp_path):
 
 
 def test_a_refused_socket_is_no_volume():
-    d = tempfile.mkdtemp(prefix="mpv-", dir="/tmp")
+    d = short_tmp("mpv-")
     try:
         path = os.path.join(d, "dead.sock")
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

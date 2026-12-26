@@ -221,10 +221,11 @@ Every exit code `ears services` uses:
 | Code | Meaning |
 | --- | --- |
 | 0 | done |
-| 2 | a usage error, a refusal, no launchd, a job that did not load, or a [`mic NOT HEARD`][mic-not-heard] |
+| 2 | a usage error, a refusal, no launchd (on Linux: no systemd), a job that did not load, or a [`mic NOT HEARD`][mic-not-heard] |
 | 3 | install or uninstall did its launchd work, but a service file is not written |
 
 The keeper reads `ears.json` on every loop: `listen` (off stops every ear),
+`room` (off stops the room's ear alone; a call keeps its ears),
 `input` (`default` follows the Mac, a name pins the ears to it),
 `room_on_call`, and the engine keys, which the capture then follows. Its
 variables, set in the plist or the shell that starts it:
@@ -353,6 +354,7 @@ The variables most often set:
 | `MOUTH_RESUME_ANSWER_WORDS`, `MOUTH_RESUME_ANSWER_QUESTION` | Used when `resume_answer_words` or `resume_answer_question` is unset. The setting wins. |
 | `MOUTH_ROOM_HOLD` | `off` plays a room line that asks no hold at once, as before; `on` holds it for the end of your turn. Wins over `room_hold`. |
 | `MOUTH_MUSIC_INSTRUMENTAL` | `off` plays a file as it is, vocals and all; `on` plays its instrumental. Read by the command that plays the file. Wins over `music_instrumental` in every layer; `mouth play --instrumental` or `--no-instrumental` wins over it. |
+| `MOUTH_FLOW_NOTICE` | `on` sends the caller a notice after each spoken line that plays in full, saying how it flowed; `off` sends none. Read by the command that says the line. Wins over `flow_notice` in every layer. |
 | `MOUTH_SEPARATOR` | A command that `mouth split` runs in place of the installed separator. It must take the runner's arguments and print its JSON line. Set, it counts as a separator present. |
 | `MOUTH_SEPARATOR_HOME` | Where `mouth split --install` puts the separator's venv, its model and its `installed.json`, in place of `~/.local/share/ears/separator`. |
 | `MOUTH_LOG_DIR` | Where the mouth writes its heard-log lines, in place of the home's. |

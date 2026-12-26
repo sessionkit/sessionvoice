@@ -517,10 +517,10 @@ def test_webrtcvad_comes_as_wheels_and_the_compile_command_says_how():
 
 
 def test_the_package_ships_the_lock_as_the_checkout_has_it():
-    for name in ("requirements.lock", "build-constraints.txt"):
+    for name in ("requirements.lock", "build-constraints.txt", "requirements-linux.lock"):
         assert (files("ears") / "_speech" / name).read_bytes() == (REPO / "speech" / name).read_bytes()
     assert sorted(p.name for p in (REPO / "src/ears/_speech").iterdir()) == \
-        ["build-constraints.txt", "requirements.lock"]
+        ["build-constraints.txt", "requirements-linux.lock", "requirements.lock"]
 
 
 def test_the_0_5_8_welcome_line_is_what_identify_matches():

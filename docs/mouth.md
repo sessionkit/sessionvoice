@@ -42,6 +42,26 @@ line names. A sound from `mouth play` plays on its own lane beside them
   the mouth, a resumed rest, a replay and a notice are never refused
   (`src/mouth/voices.py` `say_max_chars_setting`). Nor is an alert line
   (`mouth say --alert`), below.
+- **`--over` marks the line that ends the turn.** `mouth say --over "..."`
+  says the line as usual and, once it is accepted (queued, or with `--wait`
+  said to the end), leaves a mark for the caller's session:
+  `<session dir>/turn/over`, JSON `{"utt", "at_ns"}`, written as a
+  temporary file renamed into place. sessionmail's pager reads it: with its
+  `over` switch on, a batch whose one call is that say ends the turn there,
+  so the model is not called once more only to stop. The session is the
+  caller's `CLAUDE_CODE_SESSION_ID` (else `CLAUDE_SESSION_ID`), and its dir
+  is what `session path sessions SID` prints (`MOUTH_SESSION_BIN`); the
+  mouth never makes that dir, and makes `turn/` in it 0700 with a
+  `.gitignore` of `*`. A refused or failed say leaves no mark. No session,
+  no dir or a failed write prints one line on stderr and still exits 0: the
+  line was spoken, and the turn goes on as without the flag. Join what
+  follows with `&&`, never `;` or a pipe: a chain's exit is its last
+  command's, and a failure it hides ends the turn unread
+  (`src/mouth/over.py`). Never flag a say that runs in the background (`&`,
+  or a background Bash call): its mark lands after its own batch, and a
+  later flagged say that a hook denies would then end the turn on a line
+  never spoken. A turn ended this way plays no stop sound: the seat's Stop
+  hooks do not run, so the spoken line is the only sign the turn ended.
 
 ## How it works
 
@@ -56,9 +76,18 @@ line names. A sound from `mouth play` plays on its own lane beside them
   (spoken), T (not spoken) or P (passed). Mail to `mouth@<host>` lands in
   `new/` too, when the mail carrier delivers it there (postfix, or
   sessionmail's mail drop). Only an allowed sender's
-  mail is spoken (a From on this host, or in
+  mail is spoken (a From on this host, in a listed realm, or in
   `$MOUTH_MAIL_ALLOW`); any other is filed as refused, unplayed
   (`src/mouth/box.py`).
+  - Realms are other domains whose senders may speak: `"realms":
+    ["kin.fm.internal"]` in the settings file, or `$MOUTH_MAIL_REALMS`,
+    comma-separated, which beats the file (set and empty: no realms). A domain
+    matches exactly, never its subdomains.
+  - A realm admits speech, and its senders are told when a line of theirs is
+    dropped, as any allowed sender is; nothing more. They are never
+    privileged, `--now`, a call and a file still need what they need from
+    anyone, and a `$MOUTH_MAIL_ALLOW` that is set with an operator block
+    still narrows them.
 - **Who a line is from.** `mouth say` and `mouth play` are mailers: each
   line is From whoever ran it, read from the environment the way
   sessionmail's `message send` reads it. There is no `--from`
@@ -141,7 +170,8 @@ line names. A sound from `mouth play` plays on its own lane beside them
   `src/mouth/backends.py`).
 - **The device** is an exact device name, `default` (the system default
   output), `null` (plays nothing), or `call:<N>` for a live Delta Chat call
-  (bare `call`: the only live call). Every line takes ONE order,
+  (bare `call`: the only live call, and when none is live the only open call
+  whose caller has been silent for a while). Every line takes ONE order,
   `say`, `play` and `again` and a mailed line alike
   (`resolve_device()` in `src/mouth/__init__.py`):
   1. the line's own ask: `--device`, or a mail's `X-Mouth-Device` (or its
@@ -149,6 +179,12 @@ line names. A sound from `mouth play` plays on its own lane beside them
   2. `$MOUTH_DEVICE`;
   3. `output` in the settings file (`mouth.json`);
   4. `default`, the system default output.
+
+  A call can stall: on a busy host its bot may read nothing for a second or
+  more. The mouth waits up to 4 s for it and goes on from the same sample, so
+  the caller hears a pause, not a lost line. A stop or a barge-in still cuts
+  the line while it waits. A call that ends is `device-lost` at once, and so
+  is a stall past 4 s (`CallOut` in `src/mouth/output.py`).
 
   `null` at any rung is honoured and plays nothing. The line's
   `device_from` names the rung (`flag`, `mail`, `call`, `env`, `settings`
@@ -204,6 +240,22 @@ line names. A sound from `mouth play` plays on its own lane beside them
   (`src/mouth/box.py` `_room_hold`). To turn it off, set `"room_hold": false`
   in mouth.json, or `MOUTH_ROOM_HOLD=off`, which wins over the file; a line's
   own `--hold` wins over both.
+- **The mouth's own words do not hold its next line.** On the speakers
+  the mic hears the mouth, and the ears write the line's words as the
+  user's: mic partials, then a mic turn. For a turn-end hold, a mic partial
+  is the mouth's echo, and does not count as the user speaking, when it was
+  said (by audio time) while a line of the mouth was sounding, from its
+  `saying` row to 1 s past its `said` row (`hold.ECHO_TAIL_S`), and it is
+  that line's words by the barge-in test (`hold.is_echo`). A mic turn made
+  of echo alone frees nothing new and starts no beat. A reply that quotes
+  the line and goes on is not echo once its new words outweigh the quote,
+  and it holds. A one-word partial is echo when the word is anywhere in the
+  line, so the user's first word over the mouth holds from their second.
+  Only lines on a device the mic can hear count: not headphones and not a
+  call (`hold.BARGE_DEVICES`), whose words in the mic are the user's. A room
+  speaker with a barge value of its own under `devices` still counts. A
+  played file's own vocals are not the mouth's line, and still hold.
+  Barge-in keeps its own echo test (`src/mouth/hold.py` `_echo_partial`).
 - **A held line waits at most `hold_max_s` (12 s).** A turn-end hold, the
   sender's `--hold turn-end` or a room line's, has a ceiling counted from
   when the line was queued. In a busy room one turn can run for minutes with
@@ -233,6 +285,20 @@ line names. A sound from `mouth play` plays on its own lane beside them
   default, for a clone too. A played file never waits. `saying` logs
   `lead_s`, `lead_from` (`builtin` for the default) and `held_s`
   (`src/mouth/voices.py` `lead_setting`).
+- **Queued lines are rendered ahead while a line plays.** The player
+  renders the lines behind the one playing, in queue order, so each is
+  ready when its turn comes (`prefetched: true` on its `saying` row). It
+  looks when a render finishes, when a line is taken, and every 100 ms
+  while a line plays, so a line queued mid-play is rendered before its turn
+  too. The speech server gets one render at a time: none starts while
+  another runs, the playing line's own included. The next starts while the
+  renders ahead hold under 10 s of audio (`player.AHEAD_S`; a render not
+  finished counts 15 characters a second), and one line ahead is always
+  rendered, however long. A stop's flush cancels every render ahead, and a
+  render whose line was retracted or amended is dropped: an amend is
+  rendered afresh. A played file is never rendered ahead (its bed decodes
+  it), and a line held for the user's turn is rendered while it waits
+  (`src/mouth/player.py` `serve`).
 - **The record:** `saying` is written at the first audio frame and `said`
   at the end (`src/ears/heard.py`, `src/mouth/player.py`). A line that
   never plays gets a `said` alone. `said` says what played, and if the
@@ -337,19 +403,40 @@ line names. A sound from `mouth play` plays on its own lane beside them
   alert line (`none: an alert line, never mailed`), and
   any drop while `$MOUTH_NOTICE` is `off`. The `said` row's
   `notice` says which (`src/mouth/notice.py`).
+  **A notice never holds up the player.** Its send is queued, and the
+  `said` row reads `pending <addr>`; the send starts once that row is
+  written, on its own thread, so the next line plays while it runs. When
+  it ends, the mouth writes an `event: notice` row: its `utt` is the said
+  line's, `to` the address, `outcome` either `sent <addr>` or
+  `failed: <why>`, and `attempts` how many tries it took (0 when none was
+  made). That row always comes after its `said` row. A quiet drop
+  (`none: ...`), a live waiter (`waiter`), and a notice that cannot be
+  sent from this process at all (fenced, or no `message` binary:
+  `failed: ...`) are decided at once and written on the `said` row, as
+  before, with no `event: notice` row. One try of `message send` gets
+  30 s and is then killed. A try that timed out is tried once more, with
+  the same Message-ID; a refusal is never tried again. A process that
+  leaves with notices still queued (`mouth retract`, `mouth again`, a
+  player at its idle exit) waits for them, up to 65 s; one it could not
+  start by then gets its `event: notice` row,
+  `failed: not sent: the process exited first`. A process killed outright
+  leaves its rows at `pending`, with no `event: notice` row.
   A notice goes by sessionmail's `message send`, never straight to an MTA,
   and there is no fallback: with no `message` binary, or a refused send,
-  the row reads `failed: no message binary (...)` or
-  `failed: message send exit N kind K: ...`, and stderr (the service's
-  log) gets one `mouth: ERROR: notice to <addr> failed: ...` line. When
+  the notice reads `failed: no message binary (...)` (on the `said` row)
+  or `failed: message send exit N kind K: ...` (on its `event: notice`
+  row), and stderr (the service's log) gets one
+  `mouth: ERROR: notice to <addr> failed: ...` line. When
   several notices in a row fail (`mouth.json`'s `notice_alert_after`, 3 by
   default), the mouth also says so once, out loud, as an alert line in its
   own queue, which needs no mail, and writes one `mouth: ERROR: notice
   alert:` line. It stays quiet while notices go on failing, then says once
   that they go out again, after which a new run of failures is said again.
-  Every send tried counts, from whichever process sent it: the run is kept
-  in `notice-alert.json` in the mouth's folder. A fenced send and a spent
-  budget try none, so they count nothing. `notice_alert` (or
+  Every notice whose send was tried counts once, from whichever process
+  sent it: a slow send that went out counts as sent, and only a notice
+  that gave up (a refusal, or both tries timed out) counts as failed. The
+  run is kept in `notice-alert.json` in the mouth's folder. A fenced send
+  and a spent budget try none, so they count nothing. `notice_alert` (or
   `$MOUTH_NOTICE_ALERT`) `off` turns this off; nothing ever exits over it
   ([settings](settings.md#mouthjson), [logs](logs.md)). It goes From the seat
   `mouth`, display name `Mouth`, unsigned. A caller's `CLAUDE_SESSION_*`
@@ -357,7 +444,8 @@ line names. A sound from `mouth play` plays on its own lane beside them
   `say` started never signs as its caller. `$MOUTH_SIGNER_SOCK` and
   `$MOUTH_SIGNER_PUB`, both set, give the mouth its own key, and must-sign
   turns on. Sends share one budget per burst, 15 s: at about 1.2 s a send,
-  a burst of 6 notices all go.
+  a burst of 6 notices all go. The budget decides only whether a send
+  starts; once started, a send has its whole 30 s.
   The default command, `message` (on PATH, else `~/.local/bin/message`,
   then `~/.local/share/uv/tools/sessionmail/bin/message`, where uv installs
   it: a launchd PATH holds neither), is the service's alone: the
@@ -414,7 +502,10 @@ line names. A sound from `mouth play` plays on its own lane beside them
 - **The player:** `say` starts one if none holds `player.lock`. On a Mac
   set up with `ears services install`, the launch agent
   `dev.sessionkit.voice.ears-mouth` keeps one running as `mouth mail`
-  (`src/ears/services.py`). Install replaces a legacy player it finds
+  (`src/ears/services.py`). It is an Interactive launch agent, so a busy
+  Mac's slow cores cannot hold up its writes into the device queue: under
+  launchd's default cap (utility, 20) the player left device gaps while a
+  lid-open filled the slow cores (26 Nov). [ears.md](ears.md) says why. Install replaces a legacy player it finds
   (`dev.voicemode.mouth-mail`, `com.failmode.mouth-mail`) before ours
   loads: it boots it out and moves its plist aside, so two players never
   drain one queue.
@@ -424,6 +515,7 @@ More commands (`mouth --help` lists them all):
     mouth say --wait ...         # block until said; print it
     mouth say --next ... / --now # jump the queue / cut in at once
     mouth say --alert ...        # the host's own line: no seat, never mailed about
+    mouth say --over ...         # the turn's last line: the pager may end the turn here
     mouth play FILE --start S --end S   # a file, or a section of it
     mouth play URL                      # file://, http:// or https://
     mouth status                 # player, queue, what is playing
@@ -447,6 +539,9 @@ current one, how loud it is, and which input is current:
   device's own volume. A muted output reads `volume 62% (muted)`. A device
   with no volume control (many HDMI and Bluetooth sinks) gets no volume;
   the mark stays.
+- **A call whose caller has not been heard for a while is not listed**, and
+  can still be named by its number: `--device call:3`. The call's bot says
+  which calls are which.
 - **The current input** is the last line. It starts with `#` and has no
   name before it, because an input is not something `--device` takes.
 - **Unknown is left out, never guessed.** Off macOS, or when CoreAudio does
@@ -504,6 +599,7 @@ when the separator is installed. `--no-instrumental` plays the file as it is.
     mouth play FILE --volume 40                    # this file's level, 0-100
     mouth play FILE --no-instrumental              # as it is, vocals and all
     mouth play FILE --stem drums,bass              # stems from its sidecar, mixed
+    mouth play FILE --ticks --no-duck              # a tick on each beat, the one higher
     mouth play https://host/song.m4a               # fetched once, then kept
     mouth play --find "No Scrubs TLC"              # find it by name, then play it
     mouth play FILE --now                          # stop this device's song, play this
@@ -515,6 +611,18 @@ when the separator is installed. `--no-instrumental` plays the file as it is.
   even under a `mouth duck off` override; `--no-duck` never dips it (it
   still mixes); `--duck-level N` sets its level while ducked. The user's
   voice never cuts it.
+- **The mixer can hold the next line while one sounds.** On a device
+  with a bed, the mixer (`src/mouth/output.py` `Mixer`) has a lane for the
+  line and can hold a second line for a frame of the music after it. The
+  line sounding must have been handed whole and sealed
+  (`MixLane.write_whole`), so its last frame is known, and the next line's
+  first frame must come after that last frame
+  (`speech_lane(start_frame=, after=)`; `NotAfter` says why one is refused,
+  `LateStart` that its frame has passed). The next line begins on its frame
+  to the sample, even in the block where the first ends, and becomes the
+  line when the first leaves. A cut of the first leaves the next on its
+  frame; a cut of the next leaves the first. Nothing uses it yet: the
+  player starts to in a later change.
 - **It plays without its vocals when it can.** If the file's sidecar holds
   an instrumental (`mixes/instrumental.*` in `.<file>.d/`, the folder beside
   it, or for a file played by URL in `<mouth dir>/url-sidecars/<sha256>/`;
@@ -584,7 +692,140 @@ when the separator is installed. `--no-instrumental` plays the file as it is.
   file whose instrumental is far below its mix is recorded as speech, and
   the setting then plays it as it is. Each split's state is kept in
   `<mouth dir>/splits/`. The layout and the manifest are a contract for
-  other tools: [sidecar.md](sidecar.md).
+  other tools: [sidecar.md](sidecar.md). Once a split is made, it makes the
+  song's beat map (`mouth beats`, below) and adds `beats` to the line:
+  `made` or `current` with `bpm` and `grid`, or `refused` or `failed` with
+  `beats_detail`. A map Beat This! made from the song is kept across a new
+  split. The map never fails a split.
+- **`mouth beats FILE` is the song's beat map:** where each beat and each
+  bar falls, made once and kept in the sidecar as `beats.json`. **Beat
+  This!** (CPJKU's beat and downbeat tracker) finds them in the song itself,
+  the whole mix, so no split is needed; it runs in the separator's venv
+  (`mouth split --install` puts it and its checkpoint there) and takes about
+  3 s for a five-minute song on an M-series Mac. A steady song gets **one
+  line** through its beats, the map as it has always been read; the one is
+  the beat most of its downbeats fall on, and the line holds only when 60 %
+  of them agree (with fewer than five, the one is a guess). A song whose tempo drifts or
+  changes (a live drummer) gets **its own beats**: every beat and bar as
+  Beat This! found them, when they come regularly and most bars are one
+  length. A song neither holds for is refused (exit 2), nothing stored, both
+  reasons in `detail`. It prints one JSON line: `state` (`made`, `current`,
+  `refused` or `failed`), `grid` (`line` or `beats`), `bpm`, `beat_s`,
+  `bar_s`, `bar1_s` (the first bar's start, at or after 0 s), `one` (`t`,
+  `bar`, and `by`: `beat_this`, `guess` or `named`), `fit` and `beat`.
+  Without Beat This! (not installed, or the install is older than it, or it
+  fails), the map is fitted from the drum stem of a current split instead,
+  and `--kicks` asks for that: the kicks and the snare, one line, the tempo
+  steady (more than 15 ms of scatter about the line, or the line more than
+  15 ms off the kicks in any 16 beats, is refused), its `method` saying why
+  Beat This! did not make it. With neither, it is refused, naming `mouth
+  split`. A plain `mouth beats FILE` reads: a current map, whatever made it,
+  is printed as it is and nothing is written. `--beat-this` makes a map
+  from the drum stem again with Beat This! (refused, the map untouched, when
+  Beat This! cannot run), and `--kicks` the other way. `--one SECONDS`, a
+  moment on a bar's first beat, makes it again by the same method with the
+  one at the nearest beat there.
+  `--check OUT.wav` renders a stretch of the song with a tick on each
+  downbeat to a WAV, to hear the map by; nothing plays. `--at SECONDS`
+  starts it (default the first beat of the fit) and `--for SECONDS` sets its length
+  (default 16). The file and its rules: [sidecar.md](sidecar.md#the-beat-map-beatsjson).
+  `mouth play FILE --ticks` hears the map live instead: a tick on every
+  beat over the music as it plays, from any `--start`, the bar's one
+  higher; `--ticks-ones` ticks the ones only. A tick begins on the frame
+  where flow would put a stress, so what it shows is what flow aims at.
+  The ticks are part of the bed, so they dip with it: add `--no-duck`. A
+  song with no map is refused, naming `mouth beats FILE`. The said row's
+  `ticks` gives the mode, how many sounded and the first one's song time.
+- **A line is spoken on the beat of the music (flow).** While a song with
+  a beat map plays on a line's device, `mouth say` holds the line so that
+  its stressed syllable lands on the next downbeat it can make. Nobody says
+  when: the line is rendered whole, its stressed vowel is found in the
+  render, and the line begins that much before the downbeat, on the exact
+  frame of the music. Stars name the word that takes the beat: `mouth say
+  "And the Love *Boat* is leaving on the one."` (every line is rendered
+  without them, music or none, so they are never read aloud; stars that
+  hug no word, as in `2 * 3 * 4` or `rm *.pyc`, are no cue and stay); with
+  none, it is the line's first stressed word. A line said
+  while another is held or playing waits its turn and takes a later
+  downbeat. `--hold none` and `--now` speak at once, and so does a line
+  when the song has no beat map, the voice is neither a Kokoro voice nor a
+  clone, the device is a call, or the stamps are not to be had: the `flow`
+  on its `said` row says why ([logs.md](logs.md)). `--hold turn-end` comes first:
+  the line waits for the user's turn to end, then for its downbeat. A frame
+  the music has already passed is never played late: the line takes the
+  next downbeat, and `flow.moved` names the one it missed. The music dips
+  under a flow line as under any line, from the frame the line begins on,
+  not while it is held. `mouth say --wait` prints the `said` row, with the bar
+  it landed on.
+- **Lines that fit a bar land on consecutive bars.** While a flow line
+  plays, the next line (rendered, its stress found ahead, free to play now,
+  over the same music on the same device) is placed on the first bar after
+  the playing line's last frame, on the same mixer and whole, so its first
+  sample can follow the last of the line before with no gap. At its turn the
+  player adopts that placement. Its `flow` record says `placed: "ahead"`, and
+  `adopted_after_s` when it began before the player turned to it; then its
+  `saying` row carries `first_frame_ts`, its true first frame, and its
+  barge-in count starts there. A flush, an amend, a retract, the music
+  changing, or the user starting to talk before its frame cuts the placed
+  line, and it goes as before. Its voice-onset duck is armed when the player
+  turns to it: on headphones, if the user speaks right at the join, the
+  music can spring back for 0.2 to 0.3 s between the two lines.
+- **A queued line's stress is found before its turn.** When a line rendered
+  ahead (above) would flow, the player finds its stressed syllable as soon
+  as its render is whole, on a thread beside the renders, so at its turn
+  only the downbeat is worked out. One at a time, in queue order, and never
+  on the playing line's path; only while the stamps helper is ready. A line
+  whose turn comes with nothing found goes first: no other search starts
+  until its own is done, and its record says `locate_wait_s` if it waited on
+  one already running. A turn waits at most 4 s for its stress
+  (`player.LOCATE_CAP_S`): past it the line is spoken at once, `hold: none`,
+  "the locate took too long". Its `flow` record then says `located: "ahead"`,
+  and its `locate_s` is how long that took; `waited_s` is still from the
+  turn to the line's first frame. A line with nothing found ahead (the music
+  began after its render, or the stamps helper was still loading) has its
+  stress found at its turn, as before. An amend drops the answer with the
+  old render (`src/mouth/player.py` `Located`).
+- **Flow needs the `flow` extra.** To put a line's stressed syllable on
+  a downbeat the mouth must know where that syllable falls in the render. A
+  Kokoro voice knows: the mouth asks Kokoro's own text front end (misaki) and
+  duration model for the line's phonemes, stress marks and durations, in a
+  helper process, never in the player. It starts that helper when a song
+  with a beat map begins, and keeps it; a line said before it has loaded is
+  spoken at once. A flow line waits for its whole render, but only when it
+  can flow: without the extra, or before the helper is ready, the line
+  streams as it always did. Install it
+  with `pip install 'sessionvoice[flow]'`, then spaCy's small English model,
+  which is not on PyPI: `python -m spacy download en_core_web_sm` (in a uv
+  environment, `uv pip install` the `en_core_web_sm` wheel from spaCy's
+  releases). `python -m mouth.kokoro_stamps` prints what is missing, as JSON,
+  and exits 2 if anything is. The helper fetches nothing: the Kokoro model
+  must already be in the Hugging Face cache, where the speech server put it.
+- **The stamps child caps MLX's buffer cache** at 512 MiB
+  (`MOUTH_STAMPS_CACHE_LIMIT`, in bytes), and its ready line says the limit.
+  Uncapped, it grew to 24 GB in half an hour of flow
+  (`src/mouth/kokoro_stamps.py` `CACHE_LIMIT`).
+- **A clone line flows by lining it up with Kokoro.** A cloned voice has no
+  timings of its own, so the helper also renders the line in three Kokoro
+  voices (`af_heart`, `am_michael`, `bm_george`), lines each up with the
+  clone's render by two different time warps, and carries the stressed
+  vowel's time across. Meanwhile the ears' speech-to-text engine (Parakeet
+  on the speech server, unless ears.json names another) transcribes the
+  clone's render. The line flows only when the two warps land within 40 ms
+  of each other, the three voices within 30 ms, and the words heard match
+  the line's (a word or two may differ). Otherwise it is spoken at once,
+  and `flow.clone` on its `said` row says what was measured. The words
+  check is there because a warp follows the rhythm, not the sounds: a
+  render of the wrong words can line up. Measured on 140 real clone
+  renders: 115 flow, and none of 140 paired with another line's words
+  does. It costs about 0.8 s a line before the line can be placed, and
+  about 3 s for the first clone line after the helper starts (it loads the
+  three voices).
+  A clone line whose `*star*` is on its first word, a word stressed on its
+  first vowel, skips the line-up: its stress is the steepest rise just after
+  the render's first sound (10 ms before it to 160 ms after), and its `clone`
+  record says `how: front`. Replayed on every logged flow line (140): 48 of 53
+  such lines taken, all inside 30 ms (`flow.FRONT_AFTER_S`). Any other line,
+  or one with no rise there, is lined up as before.
 - **`--stem NAME[,NAME]` plays the file's stems instead:** one of
   `vocals`, `drums`, `bass` and `other`, or a comma list of them, summed in
   one ffmpeg so they stay in step. A repeated name counts once, and any other
@@ -747,6 +988,48 @@ the finder gives back, with every other `mouth play` flag.
 - **A mailed play never runs a finder.** Only `mouth play` in your own
   shell does.
 
+## The song map: now, bars, --at
+
+Bars are the address: bar 1 starts at the beat map's `bar1_s`. The player
+writes each song's clock in `bed.json` (`song_s`, read at wall time
+`song_s_t`, and `held`); `mouth status` shows it on the music row with `now`:
+`{"bar": B, "beat": N, "song_s": S}`, or `{"bar": null, "before_bar1": true}`.
+`mouth map [FILE] [--json]` prints the map (no FILE: the song playing, with
+now; exit 1 with no song or no beat map). `mouth say --at BAR`, `BAR.BEAT` or
+`+N` (the downbeat N bars after now's bar) lands the stress there
+(`flow.slot_at`), judged against the song on the line's own device (the one
+`--device` names, else the default the player resolves), never another
+device's. The line keeps its place in the queue, so an `--at` far ahead holds
+every line queued behind it until its bar. A numbered spot already past, no
+music, or no map: exit 2. A spot missed by the time the line is ready (the
+line before it still sounding there too), or one that cannot land at its turn
+(no music or no map then, or the music ended): never opened or spoken, said
+`reason: missed` with `missed_at`.
+
+## Flow on
+
+`mouth flow on [--for T]` (default 2 h), `mouth flow off`, and `mouth flow`
+(the state, JSON) are one timed switch for a session of lines over music,
+on this host (`src/mouth/flowswitch.py`, `<mouth dir>/flow.json`). While it
+is on:
+
+- **Barge-in:** the user's words never cut a line on a word count, as
+  `mouth barge off` gives. A spoken stop ask ("stop", "wait") still cuts.
+- **The ducks:** a line does not dip under the user's voice, and the music
+  does not dip under a line.
+- **The hold:** a line held for the end of the user's turn does not wait
+  when mapped music plays on its device (a song with a beat map); with no
+  mapped music under it, it waits as before. Its expiry and stale rules are
+  unchanged.
+
+`mouth stop`, `mouth retract`, `mouth amend` and `--now` are untouched. Flow
+is a layer of its own: above the `mouth barge` and `mouth duck` overrides,
+below a line's own argument (`--barge-words`, a file's `--duck`/`--no-duck`).
+It never writes their files, so `flow off`, or its time running out, puts
+back exactly what was there. `mouth status` shows it (`flow`: `on`, and while
+it is, `remaining_s`, `until`, `by`); `mouth barge` and `mouth duck` show it
+while it is on, and the values it sets say `by: flow`.
+
 ## Your voice
 
 A seat sets its voice once, and every `mouth say` line without `--voice`
@@ -814,6 +1097,41 @@ and never past a host lock.
 - **Converse is a separate knob.** VoiceMode's `converse` speaks
   `VOICEMODE_VOICES`, which the mouth does not read. A seat that wants both
   in one voice sets both.
+
+## Another user's mouth: mail_to
+
+A host has one mouth. A second player, started by another user, would share
+no queue, ducking or barge-in with the first. For a seat whose mouth is
+another user's, name that mouth's box:
+
+```json
+{"mail_to": "mouth@HOST"}
+```
+
+in the settings file, or `MOUTH_MAIL_TO=mouth@HOST` in the environment. The
+variable beats the file; set and empty (`MOUTH_MAIL_TO=`), it switches this
+off and the file is not read. The value is one plain `local@host` address.
+
+`mouth say` then mails the line there with sessionmail's `message send`, as
+you, and prints its utterance id. No player starts, and nothing is queued
+here. If the mail does not go, the line is refused; it is never played here
+instead.
+
+- **What rides:** the text, and your speed, pan, priority, hold, interest,
+  expiry, volume, lead and the other settings of the line.
+- **What the owner decides:** voice, device and backend, unless you ask. A
+  voice rides when `--voice` or any of your settings names one; a device only
+  with `--device`; a backend only with `--backend`.
+- **Refused:** `--wait`, `--log-dir`, `mouth play`, `mouth cue`, a resume or a
+  say-again. `mouth serve` and `mouth mail` exit 2.
+- **`--now`** cuts in only if the owner's verifier finds `X-Mouth-Priority`
+  signed and trusted (`message verify --trust`). Otherwise the line plays
+  without cutting in. A kin seat's mail is signed but fails trust today, so
+  its `--now` plays without cutting in.
+
+On the owner's side, once the seat sends from its own realm (as in
+`dexter@team.example.internal`), its From is no longer on the owner's host: list
+that realm in `realms` (above) in the owner's settings, so it is admitted.
 
 ## Old environment names
 
@@ -884,6 +1202,9 @@ The table is `src/ears/envnames.py`, shared with the ears
 - [barge-in.md](barge-in.md): talking over a line: the dip, the cut, the
   replay of the unsaid rest, one path for headphones and calls, and the
   knobs against road noise.
+- [corollary-discharge.md](corollary-discharge.md): how the mouth's own
+  words are told from a person's, in the speaker names, the turn split
+  and barge-in.
 - [troubleshooting.md](troubleshooting.md): when a line chops as it plays.
 - [models.md](models.md): Kokoro, the Qwen3-TTS clone voices, and Apple
   `say`.

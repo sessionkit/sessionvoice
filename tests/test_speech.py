@@ -354,24 +354,28 @@ MLX_PATHS = {"/": {}, "/v1/models": {}, "/v1/audio/speech": {}, "/v1/audio/trans
              "/v1/audio/voices": {}, "/v1/audio/separations": {}}
 
 
+@pytest.mark.needs_localhost
 def test_identify_the_welcome_line_is_mlx_audio(stub):
     s = stub(WELCOME)
     assert speech.identify("127.0.0.1", s.port) == ("mlx-audio", "GET / returns the mlx-audio welcome line")
     assert s.seen == [("GET", "/")]                          # one GET, nothing more
 
 
+@pytest.mark.needs_localhost
 def test_identify_falls_back_to_openapi_with_all_three_routes(stub):
     s = stub({"message": "Welcome to some later mlx-audio wording"}, openapi={"paths": MLX_PATHS})
     assert speech.identify("127.0.0.1", s.port)[0] == "mlx-audio"
     assert s.seen == [("GET", "/"), ("GET", "/openapi.json")]
 
 
+@pytest.mark.needs_localhost
 def test_identify_the_openai_pair_alone_is_foreign(stub):
     paths = {"/v1/audio/speech": {}, "/v1/audio/transcriptions": {}}   # any OpenAI-compatible server
     s = stub({"message": "hello"}, openapi={"paths": paths})
     assert speech.identify("127.0.0.1", s.port)[0] == "foreign"
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("root,status", [({"detail": "Not Found"}, 404), (b"<html>hi</html>", 200),
                                          ({"message": "Welcome"}, 200), (b"", 200)])
 def test_identify_anything_else_is_foreign(stub, root, status):
@@ -380,6 +384,7 @@ def test_identify_anything_else_is_foreign(stub, root, status):
     assert identity == "foreign" and "not the mlx-audio welcome line" in why
 
 
+@pytest.mark.needs_localhost
 def test_identify_a_wedged_server_is_no_answer_not_none():
     """It accepts the connection (the backlog does) and never answers: occupied, unknown."""
     sock = socket.socket()
@@ -396,6 +401,7 @@ def test_identify_a_wedged_server_is_no_answer_not_none():
         sock.close()
 
 
+@pytest.mark.needs_localhost
 def test_identify_and_connect_on_a_closed_port():
     sock = socket.socket()
     sock.bind(("127.0.0.1", 0))
@@ -405,6 +411,7 @@ def test_identify_and_connect_on_a_closed_port():
     assert speech.identify("127.0.0.1", port, timeout=0.3)[0] == "no-answer"
 
 
+@pytest.mark.needs_localhost
 def test_identify_ignores_a_proxy(stub, monkeypatch):
     monkeypatch.setenv("http_proxy", "http://127.0.0.1:9/")   # a dead proxy: used, the GET would fail
     monkeypatch.setenv("no_proxy", "")
@@ -412,6 +419,7 @@ def test_identify_ignores_a_proxy(stub, monkeypatch):
     assert speech.identify("127.0.0.1", s.port)[0] == "mlx-audio"
 
 
+@pytest.mark.needs_localhost
 def test_probe_and_decide_end_to_end_mlx_audio_stub_is_used(stub, tmp_path):
     s = stub(WELCOME)
     p = speech.probe(tmp_path, {}, port=s.port)
@@ -422,6 +430,7 @@ def test_probe_and_decide_end_to_end_mlx_audio_stub_is_used(stub, tmp_path):
     assert d.kind == "use" and not d.installs and f"using mlx-audio on :{s.port}" in d.line
 
 
+@pytest.mark.needs_localhost
 def test_probe_and_decide_end_to_end_foreign_stub_is_refused(stub, tmp_path):
     s = stub({"detail": "Not Found"}, root_status=404)
     d = decide(speech.probe(tmp_path, {}, port=s.port), final_url=f"http://127.0.0.1:{s.port}/v1")

@@ -262,7 +262,7 @@ class PullingSd(FakeSd):
         self.stall_at_s = None
         self.streams = []
 
-    def OutputStream(self, *, device, samplerate, channels, dtype, callback):
+    def OutputStream(self, *, device, samplerate, channels, dtype, callback, latency=None):
         import numpy as np
 
         fake = self

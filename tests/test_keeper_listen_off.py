@@ -16,6 +16,7 @@ listen region, with the calls and stop regions it calls) against FAKES only:
 Every test runs under bash 5 (`bash`) AND macOS's /bin/bash 3.2: the keeper runs under either.
 No real capture, call-ears, call-tap or ears.json is ever touched.
 """
+import json
 import os
 import signal
 import subprocess
@@ -63,7 +64,7 @@ def _fn(s: str, name: str) -> str:
 def _functions() -> str:
     s = KEEPER.read_text()
     return ('note() { echo "NOTE $*"; }\nmail_me() { echo "MAIL $1"; }\n'
-            + _fn(s, "conf") + _fn(s, "listen_on")
+            + s[s.index('conf_text=""'):s.index("# --- decisions")] + _fn(s, "listen_on")
             + s[s.index("CAPTURE_PAT="):s.index("room_on_call() {")]
             + s[s.index("# --- calls:"):s.index("# --- end calls ---")]
             + s[s.index("# --- stop:"):s.index("# --- end stop ---")]
@@ -168,6 +169,7 @@ def rig(tmp_path):
 # -- off stops every ear --------------------------------------------------------------------
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_off_stops_the_room_call_ears_every_call_leg_and_the_tap_ear(rig, sh):
     room = rig.room()
     ear = rig.tap_ear()
@@ -191,6 +193,7 @@ def test_off_stops_the_room_call_ears_every_call_leg_and_the_tap_ear(rig, sh):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_call_ears_goes_first_or_its_leg_comes_back(rig, sh):
     """The order is load-bearing: stop the legs first and the call-ears restarts one."""
     out = rig.run(sh, 'calls_up; for _ in $(seq 50); do [ -n "$(call_legs)" ] && break; sleep 0.1; done; '
@@ -200,6 +203,7 @@ def test_call_ears_goes_first_or_its_leg_comes_back(rig, sh):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_leg_with_a_stop_file_is_stopped_by_it_and_a_wedged_one_by_sigkill(rig, sh):
     polite = rig.spawn(HONOURS_STOP, "--source", "call:7", "--stop-file", str(rig.tmp / "STOP-leg7"))
     wedged = rig.spawn(WEDGED, "--source", "call:8")
@@ -218,6 +222,7 @@ def test_off_with_nothing_running_starts_nothing_and_says_nothing(rig, sh):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_stale_tap_pid_file_signals_no_one(rig, sh):
     """capture.pid naming a process that is not call-tap's ear (pid reuse) is left alone."""
     other = rig.spawn(SLEEPS, "--source", "mic", "--stop-file", str(rig.tmp / "STOP-other"))
@@ -230,6 +235,7 @@ def test_a_stale_tap_pid_file_signals_no_one(rig, sh):
 # -- the keeper's start ---------------------------------------------------------------------
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_keeper_started_off_starts_no_ear_and_says_so_once(rig, sh):
     room = rig.room()   # what the last keeper left running: off means it stops too
     out = rig.run(sh, _start_block() + '\necho "CE [$calls_pid] L $last_l"', listen=False)
@@ -274,6 +280,7 @@ def test_one_note_and_one_mail_per_change_never_per_loop(rig, sh):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_listen_true_resumes_call_ears_and_the_live_call_gets_its_ear(rig, sh):
     out = rig.run(sh, _loop(_loop_top(), [1, 0, 1]), listen=True)
     rounds = [l for l in out.splitlines() if l.startswith("ROUND ")]
@@ -287,6 +294,7 @@ def test_listen_true_resumes_call_ears_and_the_live_call_gets_its_ear(rig, sh):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_pinned_device_mode_honours_listen_false(rig, sh):
     room = rig.room()
     out = rig.run(sh, 'FOLLOW=0; echo "L $(listen_on)"\n' + _loop(_loop_top(), [0]), listen=False)
@@ -307,6 +315,7 @@ def test_listen_on_reads_ears_json_in_both_modes(rig, sh, text, want):
 # -- the keeper against a real bin/call-tap (fake sox, fake capture) -------------------------
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_the_keeper_pauses_a_real_call_tap_ear_and_lets_it_back(rig, sh, tmp_path):
     call_tap = KEEPER.parents[1] / "bin" / "call-tap"
     stubs = tmp_path / "stubs"
@@ -346,3 +355,135 @@ def test_the_keeper_pauses_a_real_call_tap_ear_and_lets_it_back(rig, sh, tmp_pat
         if up.poll() is None:
             os.killpg(up.pid, signal.SIGKILL)
             up.wait()
+
+
+# -- room: the room mic's own switch; a call keeps its ears ------------------------------------
+
+def _whole_loop(rounds: list) -> str:
+    """Every line of the loop from the listen read down, once per ears.json text in rounds. The
+    process and audio work is stubbed (no capture, no process table): what is left is the loop's
+    own decision to stop or start the room, printed as STOP and START. ON is ears_on, OFF ears_off."""
+    s = KEEPER.read_text()
+    loop = s[s.index("while :; do"):]
+    body = loop[loop.index('l="$(listen_on)"'):loop.rindex("\ndone")]
+    stubs = r"""
+set -u
+ROOM=${ROOM:-0}; LIVE=""
+capture_running() { [ "$ROOM" = 1 ]; }
+capture_pid() { [ "$ROOM" = 0 ] || echo 1; }
+capture_arg() { echo Mic; }
+stop_capture() { ROOM=0; echo STOP; }
+start_capture() { ROOM=1; echo START; }
+ears_on() { echo ON; }
+ears_off() { echo OFF; if capture_running; then stop_capture; fi; }
+for f in beat_track heard_watch beat_check zeros_check check_output builtin_refresh lid_watch restart_reset restart_due; do
+  eval "$f() { :; }"
+done
+lid_deaf() { return 1; }
+inputs() { echo Mic; }; target() { echo Mic; }; stt_conf() { echo x; }
+call_live() { echo "$LIVE"; }; calls_now() { echo "$LIVE"; }; room_on_call() { echo 0; }
+HEARD=:; STABLE=1; OUT_EVERY=0; out_due=0; loops=0; builtin_for=Mic; prev=Mic; last_t=Mic; last_s=x
+lid_on=0; last_c=""; seen=0; last_l="$(listen_on)"; last_r="$(room_wanted)"
+"""
+    out = [stubs]
+    for text in rounds:
+        if text.startswith("LIVE="):
+            out.append(text)
+            continue
+        out.append(f"printf '%s' '{text}' >\"$EARS_CONF\"; echo '== {text}'\nfor _ in 1; do\n{body}\ndone")
+    return "\n".join(out)
+
+
+def _rounds(out: str) -> list:
+    """Per round: the loop's decisions alone, without its notes and mails."""
+    return [[ln for ln in part.splitlines()[1:] if ln in ("ON", "OFF", "STOP", "START")]
+            for part in out.split("== ")[1:]]
+
+
+@shells
+def test_room_false_stops_the_room_and_starts_none_while_call_ears_stay_on(rig, sh):
+    rig.conf.write_text("{}")
+    out = rig.run(sh, _whole_loop(["{}", '{"room": false}', '{"room": false}', '{"room": true}']))
+    assert _rounds(out) == [["ON", "START"], ["ON", "STOP"], ["ON"], ["ON", "START"]]
+    mails = [ln.split(" at ")[0] for ln in out.splitlines() if ln.startswith("MAIL ")]
+    assert mails == ["MAIL ears: room mic OFF by ears.json", "MAIL ears: room mic ON by ears.json"]
+
+
+@shells
+def test_a_hang_up_brings_no_room_mic_back_while_room_is_false(rig, sh):
+    rig.conf.write_text('{"room": false}')
+    off = '{"room": false}'
+    out = rig.run(sh, _whole_loop([off, "LIVE=call:5", off, "LIVE=", off]))
+    assert _rounds(out) == [["ON"]] * 3
+    assert "room mic back" not in out
+
+
+@shells
+def test_room_missing_is_as_before(rig, sh):
+    """No `room`: the room starts, stops for a live call and comes back, with no word of the switch."""
+    rig.conf.write_text("{}")
+    out = rig.run(sh, _whole_loop(["{}", "{}", "LIVE=call:5", "{}", "LIVE=", "{}"]))
+    assert _rounds(out) == [["ON", "START"], ["ON"], ["ON", "STOP"], ["ON", "START"]]
+    assert "by ears.json" not in out
+
+
+@shells
+@pytest.mark.parametrize("off", ['{"listen": false, "room": true}', '{"listen": false, "room": false}'])
+def test_listen_false_stops_all_whatever_room_says(rig, sh, off):
+    rig.conf.write_text("{}")
+    out = rig.run(sh, _whole_loop(["{}", off, off]))
+    assert _rounds(out) == [["ON", "START"], ["OFF", "STOP"], ["OFF"]]
+
+
+@pytest.mark.parametrize("text, want", [('{"room": false}', "0"), ('{"room": true}', "1"), ("{}", "1"),
+                                        ("not json", "1"), ('{"room": 0}', "1"), ('{"listen": false}', "1")])
+@shells
+def test_room_wanted_reads_ears_json(rig, sh, text, want):
+    rig.conf.write_text(text)
+    assert rig.run(sh, 'echo "R $(room_wanted)"').strip() == f"R {want}"
+
+
+@shells
+def test_a_keeper_started_with_room_false_stops_the_room_and_starts_call_ears(rig, sh):
+    """Stopped before the adoption that follows, so it is never adopted."""
+    rig.conf.write_text('{"room": false}')
+    out = rig.run(sh, "capture_running() { true; }; stop_capture() { echo STOP; }; calls_up() { echo CALLS; }\n"
+                  + _start_block())
+    assert out.splitlines()[0] == "CALLS" and out.splitlines()[-1] == "STOP"
+    assert out.count("NOTE room mic OFF by ears.json") == 1
+
+
+@shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
+def test_room_false_leaves_a_real_call_ears_its_leg_and_the_tap_ear_running(rig, sh):
+    room, ear = rig.room(), rig.tap_ear()
+    rig.conf.write_text('{"room": false}')
+    out = rig.run(sh, "last_l=1; last_r=1; seen=0\n" + _loop_top()
+                  + '\nfor _ in $(seq 50); do [ -n "$(call_legs)" ] && break; sleep 0.1; done; '
+                    'echo "LEGS $(call_legs | wc -l | tr -d " ")"; calls_down')
+    assert not _alive(room)
+    assert "NOTE call ears: up, pid" in out and "LEGS 1" in out
+    assert _alive(ear) and not (rig.tap / "LISTEN-OFF").exists()
+
+
+@shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
+def test_listen_false_with_room_true_stops_every_real_ear(rig, sh):
+    room, ear = rig.room(), rig.tap_ear()
+    leg = rig.spawn(SLEEPS, "--source", "call:7")
+    rig.conf.write_text('{"listen": false, "room": true}')
+    rig.run(sh, "last_l=1; last_r=1; seen=0\n" + _loop_top())
+    assert not _alive(room) and not _alive(ear) and not _alive(leg)
+
+
+@shells
+def test_the_settings_pages_listening_switch_leaves_a_call_its_ears(rig, sh):
+    """The page draws its switches from the schema and writes the key each one is drawn for. The
+    keeper must read the one named Listening, off, as the room alone."""
+    props = json.loads((KEEPER.parents[1] / "settings" / "ears.schema.json").read_text())["properties"]
+    named = [k for k, p in props.items() if p.get("type") == "boolean" and p["title"].startswith("Listening")]
+    assert named == ["room"]
+    assert props["room"]["default"] is True
+    assert "calls" in props["listen"]["title"], "the switch that stops a call's ears says so"
+    rig.conf.write_text(json.dumps({named[0]: False}))
+    assert rig.run(sh, 'echo "L $(listen_on) R $(room_wanted)"').strip() == "L 1 R 0"

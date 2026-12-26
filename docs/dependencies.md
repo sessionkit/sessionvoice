@@ -58,6 +58,11 @@ The Python packages, from `pyproject.toml`:
   sessionvoice with this extra.
 - **`silero`**: onnxruntime. **`smart-turn`**: onnxruntime and transformers.
   **`nemotron`**: mlx-audio 0.5.6 or later. **`all`**: every one of these.
+- **`flow`**, for speaking on the beat of the music (in progress): mlx-audio
+  with misaki, Kokoro's text front end, and the parts its English needs:
+  spacy, num2words, phonemizer-fork and espeakng-loader. It also needs
+  spaCy's `en_core_web_sm` model, which is not on PyPI
+  ([mouth.md](mouth.md#play-music-or-a-sound)). It is not in `all`.
 - An import that needs an extra you did not install fails naming it, as
   `pip install 'sessionvoice[EXTRA]'`.
 - The lock holds a macOS arm64 wheel for every Python from 3.10 to 3.14.

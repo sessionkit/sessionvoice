@@ -1,6 +1,6 @@
 [project]
 name = "sessionvoice"
-version = "0.4.0"
+version = "0.5.0"
 description = "One listening engine for coding agents and the Delta bot: Apple / Nemotron / whisper -> one event stream -> VAD -> turns"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -34,6 +34,12 @@ Repository = "https://github.com/sessionkit/sessionvoice"
 capture = ["httpx", "scipy", "sounddevice", "onnxruntime", "webrtcvad-wheels"]
 silero = ["onnxruntime"]
 nemotron = ["mlx-audio>=0.5.6"]
+# flow: speaking a line on the beat of the music. Kokoro's own G2P (misaki) and duration model,
+# run beside the render, say where a line's stressed syllable falls (src/mouth/stress.py).
+# misaki[en] by its parts, without spacy-curated-transformers: that one brings torch, and only
+# the transformer model, which the mouth never loads, needs it. misaki's English G2P also needs
+# spaCy's en_core_web_sm, which is not on PyPI: docs/mouth.md.
+flow = ["mlx-audio>=0.5.6", "misaki>=0.9.4", "spacy", "num2words", "phonemizer-fork", "espeakng-loader"]
 # the Smart Turn gate's ONNX backend, src/ears/smartturn.py (the mlx one rides on nemotron)
 smart-turn = ["onnxruntime", "transformers"]
 test = ["pytest", "httpx"]
@@ -57,8 +63,9 @@ talk = "talk.web:room"
 # is installed too; tests/audio_fence.py refuses the real module in every test. httpx is
 # driven through httpx.MockTransport: no network. setuptools: tests/test_wheel_build.py builds
 # the wheel with the build backend installed here, no build isolation, so offline;
-# the same floor as [build-system].
-dev = ["pytest", "httpx", "scipy", "webrtcvad-wheels", "setuptools>=77"]
+# the same floor as [build-system]. pytest-xdist: `pytest -n N` runs the whole suite in
+# parallel with no `uv run --with`.
+dev = ["pytest", "pytest-xdist", "httpx", "scipy", "webrtcvad-wheels", "setuptools>=77"]
 
 [build-system]
 requires = ["setuptools>=77"]  # 77: PEP 639 SPDX `license` string
@@ -88,7 +95,8 @@ ears = ["_keeper/ears-keeper.sh", "_keeper/call-ears", "_keeper/input-watch.swif
 # The separator's runner and its venv's lock: src/mouth/_separator/ links into separator/ the
 # same way. They are data, never imported by the mouth: `mouth split` runs run.py in the
 # separator venv. torch and demucs, that venv's, are in no dependency list here.
-mouth = ["_separator/*"]
+# The cues (mouth.cue): short WAVs, made by scripts/clip-sounds.py.
+mouth = ["_separator/*", "sounds/*.wav"]
 # talk serves its page, manifest and icons from beside server.py
 talk = ["index.html", "manifest.json", "icon.svg", "favicon.ico", "apple-touch-icon.png",
         "icon-192.png", "icon-512.png", "icon-mask-512.png"]

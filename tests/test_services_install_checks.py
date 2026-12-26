@@ -439,12 +439,18 @@ def _live_mail() -> dict:
     """What a real `message setup` would change under the LIVE home (from pwd, never $HOME):
     the agents root's boxes (session boxes aside: live seats birth those at any moment), the
     flat heard box, and every file under ~/.config/notmuch and the notmuch hook dir, with
-    its mtime. Read only."""
+    its mtime. Read only. The worker fence refuses the live agents root, to a test and to
+    what it runs alike: nothing there can change, and it reads None."""
+    def boxes(d: Path):
+        try:
+            return sorted(n for n in os.listdir(d) if not _SESSION_BOX.fullmatch(n)) if d.is_dir() else None
+        except PermissionError:
+            return None
+
     def tree(d: Path):
         return {str(p): p.lstat().st_mtime_ns for p in d.rglob("*")} if d.is_dir() else None
     agents = LIVE / ".mail/agents"
-    return {"agents": sorted(n for n in os.listdir(agents) if not _SESSION_BOX.fullmatch(n))
-            if agents.is_dir() else None,
+    return {"agents": boxes(agents),
             "heard": (agents / "heard").exists(),
             "notmuch": tree(LIVE / ".config/notmuch"),
             "hooks": tree(LIVE / ".mail/.notmuch/hooks")}
@@ -998,6 +1004,7 @@ def stub():
     srv.shutdown()
 
 
+@pytest.mark.needs_localhost
 def test_probe_posts_one_clip_and_takes_a_200_with_text(stub):
     _, url = stub
     _Stub.reply = (200, b'{"text": "hello"}')
@@ -1007,6 +1014,7 @@ def test_probe_posts_one_clip_and_takes_a_200_with_text(stub):
     assert b"RIFF" in body and b"mlx-community/parakeet-tdt-0.6b-v3" in body
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("reply,said", [
     ((500, b"ModuleNotFoundError: No module named mlx_audio.tts.models.parakeet_tdt_0"), "HTTP 500"),
     ((200, b'{"error": "x"}'), "no text"),
@@ -1393,12 +1401,13 @@ def test_a_fresh_dry_run_says_off_and_writes_nothing(fence, monkeypatch):
 
 
 def test_the_keeper_reads_the_fresh_file_as_off(fence, monkeypatch):
-    """The keeper's own reader (ears-keeper.sh conf(), run as its python one-liner) on the file
+    """The keeper's own reader (ears-keeper.sh conf(), run in bash with its look at the file) on the file
     a fresh install wrote: listen 0. The promise is the keeper's behaviour, not the file."""
     _real_probe(monkeypatch, {})
     services.seed_stt()
     conf = fence["home"] / SETTINGS / "ears.json"
     keeper = (REPO / "keeper" / "ears-keeper.sh").read_text()
-    body = keeper.split("conf() {", 1)[1].split("python3 -c '", 1)[1].split("' \"$CONF\"", 1)[0]
-    r = subprocess.run([sys.executable, "-c", body, str(conf)], capture_output=True, text=True, check=False)
+    body = keeper[keeper.index('conf_text=""'):keeper.index("# --- decisions")]
+    r = subprocess.run(["bash", "-c", body + "\nconf"], env=dict(os.environ, CONF=str(conf)),
+                       capture_output=True, text=True, check=False)
     assert r.returncode == 0 and r.stdout.split()[0] == "0", r.stdout + r.stderr

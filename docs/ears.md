@@ -68,7 +68,10 @@ woken by mail. Code: `src/ears/`, `keeper/`, `bin/`.
   call, a partial, turn, voice edge or heartbeat also carries `audio_ts`,
   when its audio ended, and `lag_s`, how late it was written. A heartbeat
   adds `stt_backlog_s`, the age of the oldest chunk still waiting on the
-  speech to text, and the mic's `input_overflows`. A recogniser that falls
+  speech to text, and the mic's `input_overflows`. `audio_ts` follows the
+  system clock: when audio is lost or comes in slower than real time, the
+  capture moves its clock to the time the audio came in and writes an
+  `audio-gap` event saying how much. A recogniser that falls
   behind shows there (`src/ears/lag.py`), and when a partial or heartbeat
   is over 2 s late (`$EARS_LAG_WARN_S`) the capture writes one
   `recogniser-lag` event for the episode. [logs.md](logs.md) gives each
@@ -133,6 +136,19 @@ woken by mail. Code: `src/ears/`, `keeper/`, `bin/`.
   line the turn came after, for sessionmail's pager linger (the grammar is
   in the README). It carries spoken lines only: a line on
   `lane: file` (a music bed or a sound file) is left out.
+  Beside it, over the same entries, ride `Ears-Said-Asked:
+  <session>@<host>=<requested_ts>` (when the seat asked for that line) and
+  `Ears-Said-Id: <session>@<host>=<mail_id>` (that line's own Message-ID),
+  each the `said` row's value verbatim; an entry whose value is missing,
+  empty or holds a comma, a space or `=` is left out of that header only.
+  A seat with "stand by" beside its name, in either order
+  (`Tess, stand by`, `Tess, please stand by`, `stand by, Tess`), carries
+  `<seat>@<host>=standby` in `Ears-Rule` in place of its `call`, and
+  `everyone=standby` for the everyone words the same way. Another seat in the
+  turn keeps its own verdict ("Tess, stand by. Hey Ivy, are you there?" is
+  Tess standby, Ivy call); "Tess, can you stand by" stamps nothing for Tess. `ears.callfacts.facts(text, start)` gives a Delta call's
+  line the same `Ears-Rule` and `Ears-Said` headers, for sessionphone's
+  bridge, from the wake file and the heard log's `said` rows.
   - **`Ears-Addressed`** names the seats the turn names. Its form is
     `Ears-Addressed: <seat>@<host>[, <seat>@<host>...]`, with `everyone`
     for an all-call, for example `Ears-Addressed: everyone, ivy@host1`.
@@ -227,9 +243,9 @@ woken by mail. Code: `src/ears/`, `keeper/`, `bin/`.
     turn`, `Ears-Seq` (the row's `seq`, when it is a whole number),
     `Call-Id: <N>` and `Call-Bot: <bot>`. There is no `Ears-Rule`, so a
     call-box mail wakes no rule; the other `Ears-*` headers of a device mail
-    are not sent. The subject is `<speaker>: ` when the row has a speaker,
-    then the text, cut to 56 characters and made safe, or `a turn` when
-    nothing is left. The body is the whole heard row as one JSON line.
+    are not sent. The subject is `<speaker>:` and a space when the row
+    has a speaker, then the text, cut to 56 characters and made safe, or
+    `a turn` when nothing is left. The body is the whole heard row as one JSON line.
   - **Not mailed:** a turn that is wholly the mouth's own line heard back
     (the echo), and an empty turn. `--calls off` skips every call turn
     again, as before this release (`skip: call`). `--to seats` is
@@ -285,9 +301,19 @@ woken by mail. Code: `src/ears/`, `keeper/`, `bin/`.
   first whole turn at or after that seq.
 - **The keeper** (`keeper/ears-keeper.sh`, launch agent
   `dev.sessionkit.voice.ears-keeper`) keeps the capture on the right input as
-  AirPods come and go. By default it also runs an ear for each live Delta
+  AirPods come and go. It is an Interactive launch agent (`ProcessType`,
+  `ears.services.VOICE_JOBS`), as is the mouth's player: with no
+  `ProcessType`, launchd caps every thread of a job, and of its children, at
+  the utility priority (20), and a thread cannot raise itself past that cap.
+  When a burst fills a MacBook's slow cores (a lid-open's wake work), capped
+  threads wait on those cores while the fast ones sit idle: on 26 Nov the
+  live recogniser fell 51 s behind. Interactive is an app's priority. A
+  keeper restart adopts its running captures, so a capture started under
+  the old plist keeps the old cap until it is restarted. By default it also runs an ear for each live Delta
   call (`keeper/call-ears`), and turns the room's capture off while a call
-  is live. `listen: false` in ears.json stops every ear and starts none
+  is live. A bot that gives no answer keeps the calls it had at its last
+  one; its calls are over when it says so, or when it is gone (no socket,
+  or one that refuses). `listen: false` in ears.json stops every ear and starts none
   until it is `true` again, whether the keeper follows the default input
   or is pinned to a device. Off stops the room's capture, the
   call ears and every call's capture (`--source call:N`), and `bin/call-tap`'s
@@ -297,6 +323,11 @@ woken by mail. Code: `src/ears/`, `keeper/`, `bin/`.
   `ears: listening ON by ears.json`. On `true`, the call ears start again
   and give every live call an ear, and the room's capture comes back. A
   keeper started with `listen: false` starts no ear and notes that once.
+  `room: false` stops the room's capture alone and starts none until it is
+  `true` again; the call ears, every call's capture and call-tap's far-end
+  capture run as usual. The keeper notes and mails each change once:
+  `ears: room mic OFF by ears.json`, then `ears: room mic ON by ears.json`.
+  `listen: false` stops everything, whatever `room` says.
   The call ears' own STOP file (`$CALL_EARS_DIR/STOP`) is still the
   human's stop: listening on does not start them while it is there. When a capture
   writes `recogniser-lag`, the keeper mails it, at most once every
@@ -434,12 +465,10 @@ says how to opt a seat into the hook.
   edits the wake file, and a running ears-mail calls the seat from its
   next turn. The line, in the agent file's front matter:
 
-  ```yaml
-  start:
-    context:
-      system-prompt:
-        - ears wake add --self
-  ```
+      start:
+        context:
+          system-prompt:
+            - ears wake add --self
 
   - **The key** is the address the pager calls the seat by: a plus address
     on this host in `EMAIL`, then `TM_AGENT_ADDRESS`, then

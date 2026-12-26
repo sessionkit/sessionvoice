@@ -68,6 +68,11 @@ def test_the_page_quotes_each_reason_for_not_heard(why):
     assert f"({why})" in SECTION
 
 
+def test_the_page_says_how_to_turn_the_room_mic_back_on():
+    assert "NC_ROOM_OFF" in LINES
+    assert '`--listen` does not turn it on. Set `"room": true` in `ears.json`' in FLAT
+
+
 def test_the_page_states_the_default_bound_and_the_allow_window():
     assert f"up to {mc.secs(mc.BOUND_S)} s" in SECTION
     assert f"NOT HEARD in {mc.secs(mc.BOUND_S)} s" in SECTION

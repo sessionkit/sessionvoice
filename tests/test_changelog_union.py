@@ -34,6 +34,11 @@ above it: the merge kept the old heading and the dated one (``REHEAD`` below
 replays that merge). Editing an existing line under union duplicates it
 whenever another branch touches an adjacent hunk.
 
+A third guard wants a blank line above and below each heading. Union eats the
+one above when two branches each add a section in the same place, and the
+commit hook (markdownlint) then refuses every later commit that stages the
+file, the one that files an egg's changelog line among them.
+
 What the bullet guard does NOT catch (measured with git 2.56, see
 ``test_guard_blind_spots``): git keeps a line two sides share out of the
 conflict, so a bullet's unchanged first line is written once. When one
@@ -109,6 +114,22 @@ def duplicated_versions(text: str) -> list[str]:
         if m:
             seen[m.group(1)] += 1
     return sorted(k for k, n in seen.items() if n > 1)
+
+
+HEADING = re.compile(r"^#{2,} ")
+
+
+def crowded_headings(text: str) -> list[str]:
+    """Headings with no blank line above or below. Fenced code is skipped."""
+    lines, crowded, in_fence = text.splitlines(), [], False
+    for i, line in enumerate(lines):
+        if FENCE.match(line):
+            in_fence = not in_fence
+            continue
+        near = lines[max(0, i - 1):i] + lines[i + 1:i + 2]
+        if not in_fence and HEADING.match(line) and any(n.strip() for n in near):
+            crowded.append(line)
+    return crowded
 
 
 # --- a hermetic git -----------------------------------------------------------
@@ -262,6 +283,24 @@ def test_version_guard_catches_a_heading_union_kept_twice():
     assert duplicated_versions(text) == ["0.1.0"]
     assert duplicated_versions(BASE) == []
     assert duplicated_versions("```\n## [0.1.0]\n```\n## [0.1.0]\n") == []   # fenced: not a heading
+
+
+def test_every_heading_has_its_blank_lines():
+    """The commit hook lints this file, and refuses an egg's changelog line for a
+    heading without them: the merge then stands without its line."""
+    assert crowded_headings((ROOT / CHANGELOG).read_text()) == []
+
+
+def test_heading_guard_catches_what_union_leaves(tmp_path):
+    """Two branches each add a section in one place: git takes the blank line they
+    end on as shared, and writes it once, after both."""
+    ours, theirs = (
+        BASE.replace("## [0.1.0]", f"### Added: {who}\n\n- {who}.\n\n## [0.1.0]")
+        for who in ("ours", "theirs")
+    )
+    assert crowded_headings(ours) == crowded_headings(theirs) == []
+    assert crowded_headings(union_merge(tmp_path, ours, theirs)) == ["### Added: theirs"]
+    assert crowded_headings("```\ntext\n## a comment\n```\n") == []   # fenced: not a heading
 
 
 # (the master the heading edit landed on, the EARS-418 branch that dated ## [0.2.1])

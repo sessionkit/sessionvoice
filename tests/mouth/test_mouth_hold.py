@@ -15,7 +15,7 @@ import pytest
 
 from ears import heard
 import mouth
-from mouth import hold, inbox
+from mouth import box as _box, hold, inbox, player
 
 from test_mouth_inbox import box, deliver, lines, run_player  # noqa: F401  (fixture)
 from tests import env_fence
@@ -577,3 +577,30 @@ def test_the_stop_asks_widen_by_interrupt_inflections_only(ears, monkeypatch):
     t0 = time.time() - 0.5
     ears("partial", text="I'm holding the waiter")                  # two content words, no ask
     assert hold.barge(t0, "the weather on the coast", words=3) is None
+
+
+@pytest.mark.parametrize("between", ["turn", "nothing"])
+def test_his_turn_ending_between_two_looks_never_swaps_two_held_lines(box, ears, monkeypatch, between):
+    """Each held line is judged by its own look at the log. The first was told to wait, his
+    turn's row landed, and the second was told to play: he heard them out of order."""
+    ears("partial", text="hang on a moment")
+    first = mouth.say("the first line", d=box.d, spawn=False, hold="turn-end")
+    second = mouth.say("the second line", d=box.d, spawn=False, hold="turn-end")
+    real, seen = hold.check, []
+
+    def check(item, *a, **k):
+        v = real(item, *a, **k)
+        seen.append((item["utt"], str(v)))
+        if len(seen) == 1 and between == "turn":
+            ears("turn", text="hang on a moment")
+        return v
+
+    monkeypatch.setattr(hold, "check", check)
+    q = _box.Queue(box.d)
+    assert player._next(box.d, q) == (None, True)
+    assert seen[0] == (first["utt"], "wait")
+    if between == "nothing":                    # still talking: one look a line, no more
+        assert seen == [(first["utt"], "wait"), (second["utt"], "wait")]
+        ears("turn", text="hang on a moment")
+    x, _ = player._next(box.d, q)
+    assert x["utt"] == first["utt"]

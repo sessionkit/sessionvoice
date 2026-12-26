@@ -117,6 +117,14 @@ from tests import setup_fence  # noqa: E402,F401
 from tests.setup_fence import no_real_message_setup  # noqa: E402,F401
 
 
+# ...nor sees this machine's own ears: `ears services uninstall` ends the captures a keeper left
+# (ears.leftover), and on a Mac whose ears run, or that is in a call, a test would end those.
+@pytest.fixture(autouse=True)
+def no_real_captures(monkeypatch):
+    from ears import leftover
+    monkeypatch.setattr(leftover, "_ps", lambda: "")
+
+
 # ...and a host with no ffmpeg on PATH says so ONCE, in red, by name (EARS-327 fix 4, ruled
 # (b2) by the super; narrowed by EARS-377). Without ffmpeg, mouth's file player
 # (backends.FileSound.stream) cannot decode a bed or a tink. The decode thread swallows the
@@ -158,10 +166,35 @@ _ffmpeg = {"id": f"tests/conftest.py::{FFMPEG_ITEM}", "hooked": False, "test": N
            "declared": [], "own": [], "summary": None}
 
 
+# The worker fence's two marks (hermetic suites design v2, Lever B2). Each is skipped when HERMETIC=1.
+HERMETIC_MARKS = {
+    "needs_localhost": "binds or connects a TCP port on 127.0.0.1",
+    "needs_host": "needs the host: a pty, a tmux server that opens one, the real ssh, a sibling repo, a model cache, "
+                  "the process table (ps), a priority call (os.nice) or the speech service (say)",
+}
+# A test that uses one of these fixtures, directly or through another fixture, gets its mark.
+FIXTURE_MARKS = {
+    "bound": "needs_localhost",        # tests/test_talk_host_check.py: a server on 127.0.0.1
+    "mute_port": "needs_localhost",    # tests/test_ears_stt_key.py: a listening 127.0.0.1 socket
+    "running": "needs_localhost",      # tests/test_talk_cli.py: `talk serve` on a free port
+    "real": "needs_localhost",         # tests/test_services_speech.py: a stub speech server
+}
+
+
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", f"{FFMPEG_MARK}: the test needs ffmpeg/ffprobe on PATH; on a host without them it "
                    "skips at setup, 'no ffmpeg on PATH' (tests/conftest.py, EARS-377)")
+    for name, why in HERMETIC_MARKS.items():
+        config.addinivalue_line("markers", f"{name}: {why}; skipped when HERMETIC=1")
+
+
+def pytest_itemcollected(item):
+    # FIXTURE_MARKS here, not in pytest_collection_modifyitems: that hook is trylast, after
+    # `-m` has chosen, and `-m needs_localhost` must see a mark a fixture gives.
+    for fixture, mark in FIXTURE_MARKS.items():
+        if fixture in getattr(item, "fixturenames", ()):
+            item.add_marker(getattr(pytest.mark, mark))
 
 
 def _ffmpeg_audit(event, args):
@@ -244,6 +277,12 @@ class FfmpegOnPath(pytest.Item):
 
 @pytest.hookimpl(trylast=True)   # after -k/-m/--lf have chosen: the item always runs, and last
 def pytest_collection_modifyitems(session, config, items):
+    if os.environ.get("HERMETIC") == "1":
+        for item in items:
+            for name in HERMETIC_MARKS:
+                if item.get_closest_marker(name):
+                    item.add_marker(pytest.mark.skip(reason=f"{name}: HERMETIC=1"))
+                    break
     if _shutil.which("ffmpeg") is not None:
         return
     try:

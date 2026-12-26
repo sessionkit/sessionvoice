@@ -1,6 +1,7 @@
 """separator - the separator's shipped files, its home, and ``mouth split --install``.
 
-The separator is the Demucs runner ``mouth split`` starts in its own venv. Its files live
+The separator is the Demucs runner ``mouth split`` starts in its own venv, and the Beat
+This! runner ``mouth beats`` starts in the same venv (``beats_run.py``). Its files live
 in ``separator/`` in a checkout and ship in the wheel as package data,
 ``mouth/_separator/`` (symlinks into ``separator/`` in the checkout; the build copies the
 files). They are never imported by the mouth: ``run.py`` runs in the separator venv, and
@@ -11,7 +12,8 @@ dependency of this package.
 
     <home>/venv/                       the separator venv (python 3.12, from the lock)
     <home>/models/955717e8.safetensors the model, checked against its full SHA-256
-    <home>/installed.json              the stamp: written last, only when both are in
+    <home>/models/beat_this-final0.ckpt the beat model, checked the same way
+    <home>/installed.json              the stamp: written last, only when all are in
 
 **The install** (:func:`install`), only when asked, never by ``ears services install``:
 
@@ -20,8 +22,12 @@ dependency of this package.
    artifact checked against the lock's hashes, and nothing built from source;
 3. the model: :data:`MODEL`, one file at a pinned Hugging Face revision, its size and
    its full SHA-256 checked before it is moved into place;
-4. the stamp, ``installed.json``. The play path reads it (:func:`read_stamp`) and never
-   imports torch.
+4. the beat model: :data:`BEAT_MODEL`, Beat This!'s ``final0`` checkpoint from its
+   publisher's server, its size and full SHA-256 checked the same way;
+5. the stamp, ``installed.json``. The play path reads it (:func:`read_stamp`) and never
+   imports torch. A stamp from before the beat model has no ``beat_model``: the
+   separator still splits, and ``mouth beats`` falls back to the kick finder until the
+   install is run again (:func:`beat_model`).
 
 ``--dry-run`` checks the host and says what it would build and fetch, with the sizes, and
 builds, fetches and writes nothing. A refusal is one line on stderr, exit 2; a step that
@@ -35,6 +41,12 @@ source other than our own download. The legacy ``.th`` is a pickle, and its publ
 gives only an 8-hex prefix of its SHA-256. A safetensors file is never unpickled, but
 demucs's loader imports and calls the class its metadata names: so only the full SHA-256
 pin makes it safe, and the class it names is checked as well.
+
+**The beat model's source.** ``final0.ckpt`` from CPJKU's server (the URL ``beat_this``
+itself fetches from). Its publisher gives no digest, so the pin is the SHA-256 of the file
+as ``beat_this`` fetched it. It is a torch pickle, but the runner reads
+it with ``torch.load(weights_only=True)``, which builds tensors and plain containers only,
+and refuses it unless its SHA-256 is the pin.
 """
 
 from __future__ import annotations
@@ -52,7 +64,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]          # the package checkout (src/mouth/ -> root)
 
 #: What the wheel ships under mouth/_separator/: the runner and the venv's lock.
-SHIPPED = ("run.py", "requirements.lock")
+SHIPPED = ("run.py", "beats_run.py", "requirements.lock")
 
 
 class NoSeparatorFile(Exception):
@@ -120,6 +132,30 @@ MODEL = Model(
 )
 
 
+@dataclass(frozen=True)
+class Checkpoint:
+    """One model file from a plain URL, pinned: the bytes it must be."""
+    name: str                         # what messages call it
+    file: str                         # its name in <home>/models/
+    url: str
+    sha256: str                       # the file's full SHA-256, as first fetched
+    size: int                         # its bytes
+
+    @property
+    def source(self) -> str:
+        return self.url
+
+
+#: Beat This! ``final0`` (CPJKU, ISMIR 2024): what ``mouth beats`` finds beats with.
+BEAT_MODEL = Checkpoint(
+    name="Beat This! final0",
+    file="beat_this-final0.ckpt",
+    url="https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt",
+    sha256="8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331",
+    size=81_058_141,
+)
+
+
 def separator_home() -> Path:
     """The separator home: ``$MOUTH_SEPARATOR_HOME``, else ``~/.local/share/ears/separator``.
     Per user, outside the package, so an upgrade keeps the venv and the model."""
@@ -135,6 +171,11 @@ def separator_py(home: Path | None = None) -> Path:
 def model_path(home: Path | None = None) -> Path:
     """Where the model lives once installed: <home>/models/<file>."""
     return (home or separator_home()) / "models" / MODEL.file
+
+
+def beat_model_path(home: Path | None = None) -> Path:
+    """Where the beat model lives once installed: <home>/models/<file>."""
+    return (home or separator_home()) / "models" / BEAT_MODEL.file
 
 
 def stamp_path(home: Path | None = None) -> Path:
@@ -166,6 +207,23 @@ def read_stamp(home: Path | None = None) -> dict | None:
 
 def installed(home: Path | None = None) -> bool:
     return read_stamp(home) is not None
+
+
+def beat_model(home: Path | None = None) -> dict | None:
+    """What ``mouth beats`` runs Beat This! with: ``python``, ``path`` and ``sha256``, when
+    the stamp says the beat model was installed and the file is there at its size. Else
+    None (no separator, or one installed before the beat model). Cheap, as
+    :func:`read_stamp` is."""
+    stamp = read_stamp(home)
+    bm = (stamp or {}).get("beat_model")
+    if not isinstance(bm, dict):
+        return None
+    try:
+        if Path(bm["path"]).stat().st_size != bm["size"]:
+            return None
+        return {"python": stamp["python"], "path": str(bm["path"]), "sha256": str(bm["sha256"])}
+    except (KeyError, TypeError, OSError):
+        return None
 
 
 # ---- the seams: tests fake the host, uv, the commands and the download ------------------
@@ -275,6 +333,22 @@ def model_problem(path: Path) -> str | None:
     return None
 
 
+def checkpoint_problem(path: Path, pin: Checkpoint | None = None) -> str | None:
+    """Why PATH is not the pinned checkpoint (missing, size, SHA-256), or None. PIN:
+    :data:`BEAT_MODEL`, read when called."""
+    pin = pin or BEAT_MODEL
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return f"no model file at {path}"
+    if size != pin.size:
+        return f"{path.name} is {size:,} bytes, not the pinned {pin.size:,}"
+    got = sha256_of(path)
+    if got != pin.sha256:
+        return f"{path.name}: sha256 {got} is not the pinned {pin.sha256}"
+    return None
+
+
 def _mb(n: int) -> str:
     return f"{n / 1_000_000:.1f} MB"
 
@@ -289,9 +363,11 @@ def _last_line(r: subprocess.CompletedProcess) -> str:
 
 
 #: What the venv's check prints: the versions the stamp records.
-CHECK = ("import json, demucs, numpy, soundfile, torch; "
+CHECK = ("import json, demucs, numpy, soundfile, torch, beat_this.inference; "
+         "from importlib.metadata import version; "
          "print(json.dumps({'demucs': demucs.__version__, 'torch': torch.__version__, "
-         "'numpy': numpy.__version__, 'soundfile': soundfile.__version__}))")
+         "'numpy': numpy.__version__, 'soundfile': soundfile.__version__, "
+         "'beat_this': version('beat-this')}))")
 
 
 # ---- mouth split --install ------------------------------------------------------------------
@@ -336,6 +412,8 @@ def install(dry_run: bool = False, out=None, err=None) -> int:
     stamp = stamp_path(home)
     what = f"python {PYTHON}, demucs {DEMUCS_VERSION}, torch {TORCH_VERSION}"
     model_ok = model.exists() and model_problem(model) is None
+    beat = beat_model_path(home)
+    beat_ok = beat.exists() and checkpoint_problem(beat) is None
 
     # the plan, sizes first
     say(f"separator home {home} (${HOME_ENV} moves it)")
@@ -349,7 +427,13 @@ def install(dry_run: bool = False, out=None, err=None) -> int:
     else:
         say(f"  model {MODEL.signature}: {MODEL.file}, {_mb(MODEL.size)} ({MODEL.size:,} bytes), "
             f"from {MODEL.source}; checked against its full sha256 {MODEL.sha256}; network")
-    say(f"  stamp {stamp}: written when both are in")
+    if beat_ok:
+        say(f"  beat model: present at {beat}, its sha256 checked")
+    else:
+        say(f"  beat model: {BEAT_MODEL.name}, {_mb(BEAT_MODEL.size)} ({BEAT_MODEL.size:,} bytes), "
+            f"from {BEAT_MODEL.source}; checked against its full sha256 {BEAT_MODEL.sha256}; "
+            "network")
+    say(f"  stamp {stamp}: written when all are in")
     if dry_run:
         say("dry run: nothing built, fetched or written")
         return 0
@@ -411,7 +495,29 @@ def install(dry_run: bool = False, out=None, err=None) -> int:
         os.replace(part, model)
         say(f"model {MODEL.signature}: {model}, sha256 {MODEL.sha256} checked")
 
-    # 3. the stamp, last
+    # 3. the beat model
+    if beat_ok:
+        say(f"beat model present: {beat}")
+    else:
+        if beat.exists():
+            say(f"beat model at {beat} is not the pinned file ({checkpoint_problem(beat)}); "
+                "fetching it again")
+        say(f"downloading {BEAT_MODEL.file} ({_mb(BEAT_MODEL.size)}) from {BEAT_MODEL.source}")
+        beat.parent.mkdir(parents=True, exist_ok=True)
+        part = beat.with_name(f".{beat.name}.part")
+        try:
+            _fetch(BEAT_MODEL.url, part, BEAT_MODEL.size)
+        except FetchFailed as e:
+            part.unlink(missing_ok=True)
+            return failed(f"the download of {BEAT_MODEL.file} failed: {e}")
+        problem = checkpoint_problem(part)
+        if problem:
+            part.unlink(missing_ok=True)
+            return refuse(f"the downloaded beat model was refused, and removed: {problem}")
+        os.replace(part, beat)
+        say(f"beat model: {beat}, sha256 {BEAT_MODEL.sha256} checked")
+
+    # 4. the stamp, last
     record = {
         "schema": STAMP_SCHEMA,
         "separator": SEPARATOR,
@@ -420,6 +526,8 @@ def install(dry_run: bool = False, out=None, err=None) -> int:
         "lock": {"path": str(lock), "sha256": sha256_of(lock), "pins": pins},
         "model": {"signature": MODEL.signature, "path": str(model), "sha256": MODEL.sha256,
                   "size": MODEL.size, "repo": MODEL.repo, "revision": MODEL.revision},
+        "beat_model": {"name": BEAT_MODEL.name, "path": str(beat), "sha256": BEAT_MODEL.sha256,
+                       "size": BEAT_MODEL.size, "url": BEAT_MODEL.url},
         "installed_t": round(time.time(), 3),
     }
     tmp = stamp.with_name(f".{stamp.name}.{os.getpid()}")

@@ -13,7 +13,9 @@
 - ``MOUTH_SENDMAIL`` is ``fixtures/fake_sendmail.py`` (EARS-164): a fake
   ``message send`` (EARS-381) that builds a drop notice and "delivers" it into
   the fenced ``$HOME/.mail/agents/<local part>/new``; it never reaches sessionmail. ``MOUTH_FAKE_MAIL_ROOT`` names that root; without it
-  the fake writes nothing. The notice send budget starts fresh for every test.
+  the fake writes nothing. The notice send budget starts fresh for every test,
+  and every notice a test queued has been sent (its ``event: notice`` row
+  written) before the test's fences come down.
 - ``hold.barge`` is shadowed (EARS-270, `barge_traced`). Every call a test makes
   from its own thread runs twice at one pinned ``now``, once without ``trace=``
   and once with it, and the two must return the same.
@@ -54,6 +56,15 @@ import pytest
 from tests import env_fence
 
 FAKE_SENDMAIL = Path(__file__).parent / "fixtures" / "fake_sendmail.py"
+#: A guard, never a bound: how long a test's teardown waits for its queued notices.
+NOTICE_DRAIN_S = 120.0
+
+
+@pytest.fixture(autouse=True)
+def routes_memo_clear(monkeypatch):
+    """No route-probe memo leaks from one test into the next."""
+    from mouth import hold
+    monkeypatch.setattr(hold, "_ROUTES_MEMO", None)
 
 
 @pytest.fixture(autouse=True)
@@ -84,7 +95,10 @@ def heard_box(tmp_path_factory, monkeypatch, fake_message_on_path) -> Path:
     from mouth import notice
 
     monkeypatch.setattr(notice, "_BUDGET", notice._Budget())
-    return hb
+    yield hb
+    # notices go out on their own thread: none a test queued may outlive it, under the
+    # fences it was queued under (they are undone after this)
+    assert notice.drain(NOTICE_DRAIN_S), "a notice this test queued was still being sent"
 
 
 #: How long a test's teardown waits for the threads it started before it fails, by name.

@@ -115,18 +115,25 @@ def sends(rig) -> list:
 
 
 def said(rig) -> dict:
+    """The said rows by utt, each with ``end``: its note's ``event: notice`` outcome
+    when the row says ``pending``, else the row's own ``notice``."""
     rows = [json.loads(x) for f in sorted(rig.logs.glob("heard_*.jsonl"))
             for x in f.read_text().splitlines()]
-    return {r["utt"]: r for r in rows if r["kind"] == "said"}
+    ended = {r["utt"]: r["outcome"] for r in rows
+             if r["kind"] == "event" and r.get("event") == "notice"}
+    return {r["utt"]: {**r, "end": ended.get(r["utt"]) if str(r.get("notice") or "").startswith(
+        "pending ") else r.get("notice")} for r in rows if r["kind"] == "said"}
 
 
 def serve(rig, *, then=None, wait: float = 10.0) -> None:
+    """The player until it idles out, and every note it queued sent."""
     t = threading.Thread(target=player.serve, kwargs={"d": rig.d, "idle_exit_s": 0.3}, daemon=True)
     t.start()
     if then:
         then()
     t.join(wait)
     assert not t.is_alive()
+    assert notice.drain(60)
 
 
 def replay(rig, **kw) -> dict:
@@ -171,7 +178,7 @@ def test_a_replay_played_in_full_sends_one_note_to_the_session_box(rig):
     assert body.endswith(f"the mouth replayed your line {UTT} from its audio, in full. "
                          "No reply needed.")
     assert m["Subject"].startswith('replayed in full: "The build is green')
-    assert row["notice"] == f"sent s-ivy@{HOST}"
+    assert row["notice"] == f"pending s-ivy@{HOST}" and row["end"] == f"sent s-ivy@{HOST}"
     assert mails(rig, "ivy") == [] and mails(rig, "keeper") == mails(rig, "s-keeper") == []
 
 
@@ -196,7 +203,7 @@ def test_a_replay_his_words_cut_sends_one_note_and_no_drop_notice(rig, monkeypat
                          f"cut at {at:.1f} s by the user's words. "
                          "Re-say it only if it still matters.")
     assert m["Subject"].startswith(f'replay cut at {at:.1f}s: "')
-    assert row["notice"] == f"sent s-ivy@{HOST}"
+    assert row["notice"] == f"pending s-ivy@{HOST}" and row["end"] == f"sent s-ivy@{HOST}"
 
 
 def test_a_replay_gone_stale_sends_one_note_dropped_unheard(rig, monkeypatch):
@@ -214,7 +221,7 @@ def test_a_replay_gone_stale_sends_one_note_dropped_unheard(rig, monkeypatch):
                          "Re-say it only if it still matters.")
     assert m["Subject"].startswith('replay dropped unheard: "')
     assert m["Priority"] == "non-urgent"              # where a stale line's own notice wakes
-    assert row["notice"] == f"sent s-ivy@{HOST}"
+    assert row["notice"] == f"pending s-ivy@{HOST}" and row["end"] == f"sent s-ivy@{HOST}"
 
 
 def test_a_replay_from_its_text_sends_one_note_saying_so(rig):
@@ -277,14 +284,16 @@ def test_the_note_never_goes_to_an_outside_sender(rig):
     mkbox(rig, "s-ivy")
     item = {**ITEM, "notice_to": f"stranger@{HOST}"}
     assert notice.again(item, {"cut": False, "reason": "done", "played_s": 2.0}) == \
-        f"sent s-ivy@{HOST}"
+        f"pending s-ivy@{HOST}"
+    assert notice.drain(60)
     [m] = mails(rig, "s-ivy")
     assert m["Auto-Submitted"] == "auto-generated" and mails(rig, "stranger") == []
 
 
 def test_with_no_session_box_the_note_goes_to_the_agent_box(rig):
     mkbox(rig, "ivy")
-    assert notice.again(dict(ITEM), {"cut": False, "reason": "done"}) == f"sent ivy@{HOST}"
+    assert notice.again(dict(ITEM), {"cut": False, "reason": "done"}) == f"pending ivy@{HOST}"
+    assert notice.drain(60)
     assert [m["Mouth-Notice"] for m in mails(rig, "ivy")] == ["again"]
 
 

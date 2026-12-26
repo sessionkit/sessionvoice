@@ -38,6 +38,7 @@ def test_server_answers_is_false_for_a_closed_port():
     assert backends.server_answers("http://127.0.0.1:9/v1", timeout=0.2) is False
 
 
+@pytest.mark.needs_host   # say hands its file to the speech service, which a sandbox refuses
 @pytest.mark.skipif(not backends.apple_available(), reason="needs macOS say")
 def test_apple_renders_speech_even_from_a_dash_line():
     blocks = list(backends.AppleSay().stream("-v not an option. Hello.", "af_sky", None))

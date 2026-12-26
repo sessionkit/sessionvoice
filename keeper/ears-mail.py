@@ -13,13 +13,18 @@ one Message-ID, also goes Cc heard+<device>@<host>, so a session subscribed to a
 device's address still hears that device's turns. Every finished turn goes,
 addressed or not. The headers carry no X-: Ears-Kind, Ears-Rule, Ears-Addressed,
 Ears-Seq, Ears-Start, Ears-End, Ears-Source, Ears-Device, Ears-Speaker, and Ears-Echo,
-Ears-Audio, Ears-Said and Ears-Film when they have a value. Ears-Speaker is
+Ears-Audio, Ears-Said, Ears-Said-Asked, Ears-Said-Id and Ears-Film when they have a value. Ears-Speaker is
 the turn's own `speaker` label as <label>@<host> when the capture named the turn
 (a split, or its partials' labels; speaker_of), else --speaker, unknown@<host> by default.
 After an echo cut that left words, a label naming a seat whose line was cut is
 dropped (heard_rec): the words left are the user's, so they get the default. Ears-Rule is keyed
 by ADDRESS: alice@<host>=call for "hey Alice", everyone=everyone for "hey
 everyone"; reply, light and first entries ride (only call and everyone wake).
+A seat gets alice@<host>=standby, in place of its call, only when "stand by" is
+beside its name, in either order ("Alice, stand by", "stand by, Alice"), and
+everyone=standby the same way for the everyone words; another seat in the turn keeps
+its own verdict, and "Alice, can you stand by" stamps nothing for Alice. Standby wakes
+nobody (standby_re(), call_hits(), verdicts()).
 Ears-Addressed names the seats the turn NAMES: <seat>@<host> per seat whose
 wake-file `names`, or its key's spoken form, match anywhere in the whole
 echo-trimmed turn (word-bounded, any case; never the Subject; a vocative and a
@@ -40,6 +45,11 @@ at or before Ears-Start, within 600 s; spoken lines only, never a bed (lane file
 interest zero, not one cut before it played), sorted, the said row's ts verbatim
 (said_header). It rides every spoken room turn and the --to seats mail, never a cut
 notice or a call turn; with no entry there is no header.
+Ears-Said-Asked and Ears-Said-Id ride beside it over the same entries (said_headers):
+<session>@<host>=<requested_ts>, when the seat asked for that line, and
+<session>@<host>=<mail_id>, that line's own Message-ID, each from the said row
+verbatim; an entry whose value is missing or would break the grammar is left out of
+that header only. sessionvoice's ears.callfacts gives a call's line the same facts.
 Ears-Film: playing marks a room turn the keeper heard while a film played (--kodi: the
 state that holds reply and light). It is a fact about the turn, one value, on the room
 mail only; with no film, or no --kodi, there is no header. Kodi is asked once per room
@@ -126,7 +136,9 @@ also "mini me" and "minime" ("spoken": false turns that off; spoken_names):
   light     for LIGHT seconds after the seat's line was said, every turn the user
             finishes goes to it (the stairwell light, 4389353)
   cut       the seat's own line was cut: it is told, with the reason, unless the
-            mouth's own notice reached it (the said row's notice is sent/waiter)
+            mouth's own notice reached it (the said row's notice is sent/waiter).
+            A said row whose notice is `pending <addr>` waits for the mouth's
+            `event: notice` row for its utt: told only if that send failed
   film      while Kodi plays a video (--kodi URL), reply and light wake nobody:
             the film is talking, not the user. A turn that names a seat still wakes it
   again     a turn that is WHOLLY a say-again phrase ("say again", "pardon", ...;
@@ -199,6 +211,9 @@ _TAG = re.compile(r"[a-z0-9-]+")
 MESSAGE_VAR = "EARS_MAIL_MESSAGE"
 DEFAULT_MESSAGE = "message"
 SEND_TIMEOUT_S = 30
+#: Cut rows whose mouth notice is still pending, kept until its event: notice row comes.
+#: The mouth sends one at a time, each within about a minute, so a few hundred is room.
+PENDING_CUTS_MAX = 512
 FROM_NAME = "Ears"
 #: The keeper's own key, when it holds one: both set, the send signs
 #: with them and must sign. Unset, the turn goes unsigned: a plus seat
@@ -287,6 +302,8 @@ def rules_of(conf, only):
                           if r.get("everyone") else None)
         r["_first"] = re.compile(rf"^\W*({names})\b", re.I) if r.get("name_first") else None
         r["_named"] = re.compile(rf"\b({names})\b", re.I)
+        r["_standby"] = standby_re(names)
+        r["_everyone_standby"] = standby_re(r["everyone"]) if r.get("everyone") else None
         # each say-again phrase as a word tuple, by the keeper's one tokeniser
         phrases = r.get("again") or ()
         if isinstance(phrases, str):
@@ -533,7 +550,8 @@ class Room:
         self.meta = {}       # utt -> {audio, lane, again_of, resume_of, voice, volume, session,
                              #         played_s}: what a say-again needs (note())
         self.streams = {}    # (source, session, device) -> when its stream began
-        self.spoken = []     # [(end_t, ts, session, interest, played_s)] from each said
+        self.spoken = []     # [(end_t, ts, session, interest, played_s, requested_ts,
+                             #   mail_id)] from each said
                              # row of a spoken line (no lane file), oldest first: what
                              # Ears-Said names (said_header())
 
@@ -562,10 +580,10 @@ class Room:
             interest = rec.get("interest") or (known and known[4]) or "normal"
             # a bed (lane file: music, a sound file) is no spoken line: often under speech,
             # it would stretch the linger by its own length past the line it played under
-            bed = (rec.get("lane") or (self.meta.get(utt) or {}).get("lane")) == "file"
-            if end is not None and not bed:   # the said row's own ts, session and played_s
-                self.spoken.append((end, rec.get("ts"), rec.get("session"), interest,
-                                    rec.get("played_s")))
+            entry = spoken_entry(dict(rec, interest=interest),
+                                 rec.get("lane") or (self.meta.get(utt) or {}).get("lane"))
+            if entry is not None:   # the said row's own ts, session, played_s, asked, id
+                self.spoken.append(entry)
                 del self.spoken[:-SPOKEN_KEPT]
             if known:
                 known[1] = end
@@ -947,6 +965,50 @@ def again_target(room, rules, his, start, until, own, playing=None):
     return seat, utt
 
 
+#: "stand by" in a turn (linger D2); a seat is told to wait only beside its name
+STANDBY_WORDS = r"stand[\s-]?by"
+STANDBY = re.compile(rf"\b{STANDBY_WORDS}\b", re.I)
+
+
+def standby_re(names):
+    """The pattern for "stand by" beside one of NAMES (a regex alternation): the name,
+    an optional comma, an optional "please", then stand by; or stand by, an optional
+    comma, then the name. No other word and no full stop between them."""
+    return re.compile(
+        rf"\b({names})\b,?\s+(?:please,?\s+)?{STANDBY_WORDS}\b"
+        rf"|\b{STANDBY_WORDS},?\s+({names})\b", re.I)
+
+
+def _call_rule(r, text):
+    """One seat's rule from the per-seat tests of verdicts()' first loop, without first:
+    standby ("stand by" beside its name, either order), call, everyone-standby
+    ("stand by" beside the everyone words), everyone, or None. First match wins, so a
+    seat called by name in a turn that tells everyone to stand by keeps its call."""
+    if r["_standby"].search(text):
+        return "standby"
+    if r["_call"].search(text):
+        return "call"
+    if r["_everyone_standby"] is not None and r["_everyone_standby"].search(text):
+        return "everyone-standby"
+    if r["_everyone"] is not None and r["_everyone"].search(text):
+        return "everyone"
+    return None
+
+
+def call_hits(text, rules):
+    """{seat: rule} for a turn's words TEXT: call or everyone as verdicts() gives them,
+    never first. A seat gets standby (and no call) only when "stand by" is beside its
+    name, in either order; one beside the everyone words gives everyone-standby. Any
+    other seat in the turn keeps its own verdict. The bridge reads this through ears.callfacts."""
+    text = str(text or "")
+    out = {}
+    for seat, r in rules.items():
+        rule = _call_rule(r, text)
+        if rule:
+            out[seat] = rule
+    return out
+
+
 def verdicts(rec, rules, room, text=None, start=None, playing=None):
     """{seat: rule} for one finished turn of the user. A turn that names a seat (or
     everyone) is for those seats; only an unaddressed turn can be a reply.
@@ -964,7 +1026,10 @@ def verdicts(rec, rules, room, text=None, start=None, playing=None):
     words that name the seat, and a label that is wrong must not lose a call.
     The keeper passes REC as heard_rec() made it: once an echo cut has taken a seat's
     line out of the turn, a label naming that seat is gone, so the user's words left
-    over are his, and can be a reply to that seat."""
+    over are his, and can be a reply to that seat.
+    A seat with "stand by" beside its name, either order, is {seat: "standby"}, before
+    call, and so no reply, light or again for it; another seat in the turn keeps its
+    own verdict ("Tess, can you stand by" stamps nothing for Tess) (call_hits())."""
     text = str(rec.get("text") or "") if text is None else text
     own = speaker_label(rec)
     out = {}
@@ -977,10 +1042,9 @@ def verdicts(rec, rules, room, text=None, start=None, playing=None):
     if target:
         return {target[0]: "again"}
     for seat, r in rules.items():
-        if r["_call"].search(text):
-            out[seat] = "call"
-        elif r["_everyone"] is not None and r["_everyone"].search(text):
-            out[seat] = "everyone"
+        rule = _call_rule(r, text)              # stand by first, then call, everyone
+        if rule:
+            out[seat] = rule
         elif r["_first"] is not None and r["_first"].search(text):
             out[seat] = "first"
     if out:
@@ -1363,23 +1427,42 @@ SPOKEN_KEPT = 200
 SESSION_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 
 
-def said_header(room, at, domain, horizon=SAID_HORIZON_S):
-    """Ears-Said for one spoken turn: "<session>@<domain>=<ISO end>, ..." ("" for none),
-    the grammar agreed with sessionmail's pager linger. AT is the turn's Ears-Start
-    (its end when it has no start). Each SESSION gets ONE entry: its newest line that
-    finished at or before AT and within HORIZON seconds of it; entries sorted by key.
-    <session> is the said row's own `session`, verbatim, and only a full session id
-    (SESSION_ID): a row with none, or a short one, is left out. <ISO end> is the said
-    row's `ts`, verbatim, the format Ears-End carries. A line cut by a barge-in after
-    part of it played counts, at its cut (its said row's ts). Spoken lines only: a bed
-    (lane file, a music bed or sound file) is never in room.spoken, so a spoken line
-    stays its session's newest when a bed ends after it. Left out: interest zero (as
-    reply leaves it), and a line cut before it played a word (played_s 0): never heard,
-    it restarts no window. Names and times only, never a line's text (keep nothing)."""
+def spoken_entry(rec, lane=None):
+    """One said row REC as a Room.spoken entry: (end, ts, session, interest, played_s,
+    requested_ts, mail_id), or None for a bed (lane file: REC's own lane, else LANE) or a
+    row with no time. Interest is the row's, else normal."""
+    try:
+        if (rec.get("lane") or lane) == "file":
+            return None
+        end = _t(rec)
+    except Exception:
+        return None
+    if end is None:
+        return None
+    return (end, rec.get("ts"), rec.get("session"), rec.get("interest") or "normal",
+            rec.get("played_s"), rec.get("requested_ts"), rec.get("mail_id"))
+
+
+def _entry_value(v):
+    """V as an entry's value, verbatim, or None when missing, not a string, empty, or
+    holding a comma, a space or `=` (any of which would break the entry grammar)."""
+    if not isinstance(v, str) or not v or any(c in v for c in ", ="):
+        return None
+    return v
+
+
+def said_headers(room, at, domain, horizon=SAID_HORIZON_S):
+    """(Ears-Said, Ears-Said-Asked, Ears-Said-Id) over the SAME entries: one a session,
+    chosen as said_header() documents. Asked is <session>@<domain>=<requested_ts> and Id
+    <session>@<domain>=<mail_id>, each the said row's value verbatim; an entry is left
+    out of its own header, and only that one, when its value would not do (_entry_value).
+    Each is "" when it has no entry."""
     if at is None:
-        return ""
+        return "", "", ""
     newest = {}
-    for end, ts, session, interest, played in room.spoken:
+    for entry in room.spoken:
+        end, ts, session, interest, played = entry[:5]
+        asked, mail_id = (tuple(entry[5:7]) + (None, None))[:2]
         if not isinstance(session, str) or not SESSION_ID.fullmatch(session):
             continue
         if interest == "zero" or end > at or at - end > horizon:
@@ -1394,8 +1477,26 @@ def said_header(room, at, domain, horizon=SAID_HORIZON_S):
             continue                        # a ts that would break the entry grammar
         key = f"{session}@{domain}"
         if key not in newest or end >= newest[key][0]:
-            newest[key] = (end, ts)
-    return ", ".join(f"{k}={newest[k][1]}" for k in sorted(newest))
+            newest[key] = (end, ts, _entry_value(asked), _entry_value(mail_id))
+    keys = sorted(newest)
+    return tuple(", ".join(f"{k}={newest[k][i]}" for k in keys if newest[k][i] is not None)
+                 for i in (1, 2, 3))
+
+
+def said_header(room, at, domain, horizon=SAID_HORIZON_S):
+    """Ears-Said for one spoken turn: "<session>@<domain>=<ISO end>, ..." ("" for none),
+    the grammar agreed with sessionmail's pager linger. AT is the turn's Ears-Start
+    (its end when it has no start). Each SESSION gets ONE entry: its newest line that
+    finished at or before AT and within HORIZON seconds of it; entries sorted by key.
+    <session> is the said row's own `session`, verbatim, and only a full session id
+    (SESSION_ID): a row with none, or a short one, is left out. <ISO end> is the said
+    row's `ts`, verbatim, the format Ears-End carries. A line cut by a barge-in after
+    part of it played counts, at its cut (its said row's ts). Spoken lines only: a bed
+    (lane file, a music bed or sound file) is never in room.spoken, so a spoken line
+    stays its session's newest when a bed ends after it. Left out: interest zero (as
+    reply leaves it), and a line cut before it played a word (played_s 0): never heard,
+    it restarts no window. Names and times only, never a line's text (keep nothing)."""
+    return said_headers(room, at, domain, horizon)[0]
 
 
 def rule_header(hit, domain):
@@ -1404,8 +1505,10 @@ def rule_header(hit, domain):
     one entry everyone=everyone, not an entry per seat. Empty: nobody's.
     An entry calls its seat only when its rule is exactly `call` (sessionmail
     src/sessionmail/_parsers.py:107-108 at ee5ce67, Entry.calls; read, never
-    imported): `again`, like reply, light and first, calls nobody."""
-    out = {"everyone=everyone" if r == "everyone" else f"{s}@{domain}={r}"
+    imported): `again`, like reply, light and first, calls nobody. `standby` is
+    SEAT@domain=standby; `everyone-standby` the one entry everyone=standby."""
+    out = {"everyone=everyone" if r == "everyone" else
+           "everyone=standby" if r == "everyone-standby" else f"{s}@{domain}={r}"
            for s, r in hit.items()}
     return ", ".join(sorted(out))
 
@@ -1481,7 +1584,8 @@ def subject_of(text):
 
 
 def mail_for(rec, to, rules_hit, kind="spoken", his=None, rule=None, frm=None, speaker=None,
-             whole=True, cuts=(), cc=(), addressed=None, said="", film=False):
+             whole=True, cuts=(), cc=(), addressed=None, said="", film=False,
+             asked="", said_id=""):
     """HIS is the turn with the mouth's echo cut off; the whole turn follows it.
     ADDRESSED is the Ears-Addressed value (addressed_header()), room mail only:
     the header goes right after Ears-Rule, and only when it has a value.
@@ -1495,6 +1599,8 @@ def mail_for(rec, to, rules_hit, kind="spoken", his=None, rule=None, frm=None, s
     CUTS, [(seat, utt, n)] from trim_echo, is Ears-Echo: ONE header, a comma list
     with an entry per line cut, '<seat>/<utt> <n> words cut'.
     SAID is Ears-Said (said_header()); empty, the mail has no Ears-Said header.
+    ASKED and SAID_ID are Ears-Said-Asked and Ears-Said-Id (said_headers()), right
+    after Ears-Said, each only when it has a value.
     FILM true is Ears-Film: playing (the turn was heard while a film played); false, none."""
     whole_text = str(rec.get("text") or "")
     his = whole_text if his is None else his
@@ -1521,6 +1627,8 @@ def mail_for(rec, to, rules_hit, kind="spoken", his=None, rule=None, frm=None, s
             "Ears-Device": str(rec.get("device", "")),
             "Ears-Speaker": speaker or "",
             **({"Ears-Said": said} if said else {}),
+            **({"Ears-Said-Asked": asked} if asked else {}),
+            **({"Ears-Said-Id": said_id} if said_id else {}),
             **({"Ears-Film": "playing"} if film else {}),
             **({"Ears-Echo": ", ".join(f"{s}/{u} {n} words cut" for s, u, n in cuts)}
                if cuts else {}),
@@ -1869,6 +1977,45 @@ def call_mail(rec, bot, n, frm):
             "body": json.dumps(rec, ensure_ascii=False) + "\n", "headers": headers}
 
 
+#: The one box every call box's mail is delivered to (sessionmail reads calls+X as calls).
+CALLS_BOX = "calls"
+BOX_TIMEOUT_S = 30
+
+
+def _ask_message(args, seat):
+    """Whether `message ARGS` ran and exited 0: no stdin, output dropped, bounded."""
+    cmd = _MESSAGE and _MESSAGE[0]
+    if not cmd:
+        return False
+    try:
+        return subprocess.run([*cmd, *args], env=child_env(seat), stdin=subprocess.DEVNULL,
+                              capture_output=True, timeout=BOX_TIMEOUT_S, check=False).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+
+
+class CallsBox:
+    """The box `calls`, which a new install lacks: there, a call turn is refused as
+    undeliverable. there() asks for it after such a refusal, and makes it, once a process."""
+
+    def __init__(self, ask=_ask_message):
+        self.ask, self.made = ask, False
+
+    def there(self, seat):
+        if self.ask(["path", CALLS_BOX], seat):
+            return True
+        if self.made:
+            return False
+        self.made = True
+        # setup exits 4 while steps are left that are not this box's: only `path` says
+        self.ask(["setup", "--box", CALLS_BOX], seat)
+        ok = self.ask(["path", CALLS_BOX], seat)
+        print(f"ears-mail: no box `{CALLS_BOX}`: " + ("made it" if ok else
+              f"`message setup --box {CALLS_BOX}` did not make it. Call turns are in the heard "
+              f"log only"), file=sys.stderr, flush=True)
+        return ok
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["keeper-send"]:     # one notice of ears-keeper.sh's mail_me
@@ -1958,6 +2105,7 @@ def main(argv=None):
         except (ValueError, AttributeError):
             saved, saved_bots, saved_alert = {}, {}, None
     alert = MailAlert(saved_alert)
+    calls_box = CallsBox()
     calls = CallBots(saved_bots) if a.to == "device" and a.calls == "on" else None
     for p in files():
         size = os.path.getsize(p)
@@ -2006,7 +2154,10 @@ def main(argv=None):
         """ONE send per recipient: `message send` refuses a whole mail
         for one dead box, and one bad seat must not silence the rest. Each copy keeps
         the one Ears-Rule, so it tells the whole verdict. One fire-log row per send,
-        with the id the send returned; --dry-run prints the same rows."""
+        with the id the send returned; --dry-run prints the same rows.
+        A call turn refused for want of its box is sent again once the box is made. With
+        no box, nobody reads one, so nobody missed the turn: it is logged, never counted
+        for the spoken alert, which would talk over a live call."""
         for to in m["to"]:
             one = dict(m, to=[to])
             out = {"at": datetime.now().astimezone().isoformat(timespec="milliseconds"),
@@ -2022,12 +2173,18 @@ def main(argv=None):
                 out["mail"] = one
             else:
                 code, mid, err = send(one, a.sender, a.domain)
+                counts = True
+                if code and str(err).startswith("undeliverable:") and to.startswith(CALLS_BOX + "+"):
+                    counts = calls_box.there(one.get("from") or a.sender)
+                    if counts:
+                        code, mid, err = send(one, a.sender, a.domain)
                 out.update(exit=code, id=mid, **({"err": err[-300:]} if code else {}))
                 if code:            # loud in the service log, not only in the fire row
                     said = " ".join(str(err or "").split())[-300:]
                     print(f"ears-mail: ERROR: send to {to} failed, exit {code}"
                           f"{': ' + said if said else ''}", file=sys.stderr, flush=True)
-                counted(code == 0)  # --dry-run sends nothing, so it never counts
+                if counts:
+                    counted(code == 0)  # --dry-run sends nothing, so it never counts
             line = json.dumps(out)
             print(line, flush=True)
             if a.fire_log:
@@ -2067,6 +2224,7 @@ def main(argv=None):
             return hit
         skip("again-failed", rec, seat=seat, utt=room.again["utt"], fallback="call", **facts)
         return {**hit, seat: "call"}
+    pending_cuts: dict = {}             # utt -> a cut's said row whose mouth notice is pending
     while True:
         rules = wake()                  # a seat added since the last pass is a target now
         mailto = set(only) or set(rules)
@@ -2096,9 +2254,26 @@ def main(argv=None):
                 # never about an alert line (mouth say --alert): it is no seat's, and says
                 # that mail is failing
                 if kind == "said" and rec.get("cut") and rec.get("agent") in mailto \
-                        and rec.get("alert") is not True \
-                        and not str(rec.get("notice") or "").startswith(("sent ", "waiter")):
-                    deliver(mail_for(rec, [rec["agent"]], {rec["agent"]: "cut"}, kind="cut"), rec)
+                        and rec.get("alert") is not True:
+                    told = str(rec.get("notice") or "")
+                    if told.startswith("pending ") and rec.get("utt"):
+                        # the mouth's send is still running: its event: notice row,
+                        # for the same utt, says whether it reached the sender
+                        pending_cuts[rec["utt"]] = rec
+                        while len(pending_cuts) > PENDING_CUTS_MAX:
+                            pending_cuts.pop(next(iter(pending_cuts)))
+                        continue
+                    if not told.startswith(("sent ", "waiter")):
+                        deliver(mail_for(rec, [rec["agent"]], {rec["agent"]: "cut"}, kind="cut"),
+                                rec)
+                        continue
+                if kind == "event" and rec.get("event") == "notice" \
+                        and rec.get("utt") in pending_cuts:
+                    cut = pending_cuts.pop(rec["utt"])
+                    if not str(rec.get("outcome") or "").startswith("sent "):
+                        cut = {**cut, "notice": rec.get("outcome")}
+                        deliver(mail_for(cut, [cut["agent"]], {cut["agent"]: "cut"}, kind="cut"),
+                                cut)
                     continue
                 if kind != "turn" or rec.get("source", "mic") not in sources:
                     continue
@@ -2127,8 +2302,8 @@ def main(argv=None):
                 his_rec = heard_rec(rec, his, cuts)
                 # each session's own line before this turn began: names and times only.
                 # Never on a call turn: --to seats still mails one to its seats (rule call)
-                said = "" if rec.get("source") == "call" else said_header(room, _start(rec),
-                                                                          a.domain)
+                said, asked, said_id = (("", "", "") if rec.get("source") == "call"
+                                        else said_headers(room, _start(rec), a.domain))
                 if slug:                # EVERY finished turn of the user, To and From the room
                     film = TurnFilm(kodi) if kodi else None    # Kodi asked once per turn
                     hit = act(verdicts(his_rec, rules, room, his, began, film), rec, his)
@@ -2149,6 +2324,7 @@ def main(argv=None):
                     deliver(mail_for(rec, [addr], hit, his=his, rule=rule_header(hit, a.domain),
                                      frm=addr, speaker=speaker_of(his_rec, speaker, a.domain),
                                      whole=False, cuts=cuts, cc=cc, said=said,
+                                     asked=asked, said_id=said_id,
                                      film=bool(film and film()),
                                      addressed=addressed_header(named, everyone, a.domain)), rec)
                     continue
@@ -2169,10 +2345,14 @@ def main(argv=None):
                 if hit:
                     twins.add(rec, his, hit)    # a twin of a say-again replays nothing twice
                     # an again entry mails no turn: To the seat, it would match the pager's
-                    # `wake to:$me` and wake it (section 4b); a failed one is now a call
-                    hit = {s: r for s, r in act(hit, rec, his).items() if r != "again"}
+                    # `wake to:$me` and wake it (section 4b); a failed one is now a call.
+                    # Nor does a standby entry: To the seat it would wake it, and standby
+                    # wakes nobody (call_hits())
+                    hit = {s: r for s, r in act(hit, rec, his).items()
+                           if r not in ("again", "standby")}
                 if hit:
-                    deliver(mail_for(rec, hit.keys(), hit, his=his, cuts=cuts, said=said), rec)
+                    deliver(mail_for(rec, hit.keys(), hit, his=his, cuts=cuts, said=said,
+                                     asked=asked, said_id=said_id), rec)
             save()
         if a.once:
             return 0

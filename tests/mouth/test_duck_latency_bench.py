@@ -14,6 +14,7 @@ import pytest
 
 from bench import duck_latency as dl
 from tests import env_fence
+from tests._shorttmp import short_tmp
 
 
 @pytest.fixture
@@ -23,7 +24,7 @@ def bot(tmp_path, monkeypatch):
     for k in ("MOUTH_BARGE", "MOUTH_BARGE_WORDS",
               "MOUTH_BARGE_WORDS_CALL"):
         env_fence.delenv(monkeypatch, k)   # both names (EARS-294)
-    b = dl.FakeBot()
+    b = dl.FakeBot(short_tmp("dl-"))     # not a fixed /tmp: the worker fence refuses it
     monkeypatch.setenv("MOUTH_CALL_SOCKS", b.path)
     yield b
     b.close()

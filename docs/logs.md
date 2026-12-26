@@ -177,12 +177,21 @@ An `event` needs its name in `event`.
 that can be well after the words were said. So on a real-time source (the
 mic, a call, or a paced `file:`) the capture stamps each `partial`,
 `turn`, `turn-discarded`, `vad` and `heartbeat` with two more fields
-(`src/ears/lag.py:65-67`, `src/ears/listen/loop.py:325-330`):
+(`src/ears/lag.py:73-75`, `src/ears/listen/loop.py:353-366`):
 
 - `audio_ts`: the wall time the line's audio ended, in the same format as
-  `ts`. It is the wall time of `listen-started` plus the line's stream
-  seconds: `t1` for a `partial`, a `turn` or a `turn-discarded`, `at` for
-  a `vad` and `stream_s` for a `heartbeat` (`loop.py:732`).
+  `ts`. It is an anchor plus the line's stream seconds: `t1` for a
+  `partial`, a `turn` or a `turn-discarded`, `at` for a `vad` and
+  `stream_s` for a `heartbeat`. The anchor starts as the wall time of
+  `listen-started`. On the mic and on a call it follows the system clock:
+  each source notes when each frame of audio came in, the mic in its
+  callback and a call on its own thread reading the ear leg. The first
+  frame sets the anchor. From then on, whenever stream time and that
+  arrival time are more than 0.25 s apart (`GAP_BOUND_S`), the capture
+  moves the anchor to the arrival and writes an `audio-gap` event. A line
+  is stamped by the anchor in force at its own stream second, so a line
+  about audio from before a gap keeps its own time (`src/ears/lag.py`,
+  `AudioClock`).
 - `lag_s`: how late the line was written, in seconds: its write time
   minus `audio_ts`. A `turn`'s includes the detector's wait for silence
   after the last word, so read lag from partials and heartbeats.
@@ -193,10 +202,15 @@ A heartbeat also carries two fields its own `lag_s` cannot show
 - `stt_backlog_s`: the age of the oldest chunk still waiting on the speech
   to text, `0.0` when none is waiting. Partials can fall behind while the
   heartbeat itself is on time.
-- `input_overflows`: on the mic, how many blocks the input device has
-  dropped since the capture started (`src/ears/listen/sources.py:248`).
-  Dropped audio does not advance stream time, so after a drop `audio_ts`
-  reads early and `lag_s` reads large.
+- `input_overflows`: on the mic, how many blocks PortAudio said it
+  dropped since the capture started (`src/ears/listen/sources.py`). The
+  field's losses never showed here: audio was lost or came in slowly with
+  this at 0 throughout. The `audio-gap` event is what counts a loss.
+
+`lag_s` is how far the capture is behind audio that has come in. Lost or
+slow audio is re-anchored and counted in `audio-gap`, so it does not show
+as lag. A capture whose own loop falls behind does show as lag, because
+arrival is noted where the audio comes in, not when the loop gets to it.
 
 An unpaced `file:` source (`ears capture --no-pace`) runs faster
 than the wall clock, so its lines carry none of these fields, nor do lines
@@ -208,7 +222,7 @@ capture's `listen-started`, or failing that uses `ts`
 ### `partial`: words recognised mid-turn
 
 A chunk of speech turned into text, which the turn's own text will cover
-later (`src/ears/listen/loop.py:380-383`).
+later (`src/ears/listen/loop.py:458-465`).
 
 - `text`, `final: false`.
 - `t0`, `t1`: the stream seconds the chunk covers.
@@ -346,8 +360,9 @@ cut, where and why.
   `amended`. `detail` holds the error text. `device-absent` means the device
   (or PortAudio) was not there; `open-failed` means it was there but refused
   to open, and `detail` carries the audio system's words, such as
-  `PortAudioError: ... Invalid number of channels [-9998]`. `amended` closes a line the player took
-  but cut before its first frame, because `mouth amend` replaced it.
+  `PortAudioError: ... Invalid number of channels [-9998]`. `amended` closes
+  a line the player took but cut before its first frame, because
+  `mouth amend` replaced it.
   Its replacement keeps the same `utt`, so that `utt` gets a
   second `said`, the replacement's own.
 - The chop counts: `underruns`, `underrun_s`, `device_gaps`,
@@ -355,13 +370,42 @@ cut, where and why.
   [Troubleshooting][troubleshooting].
 - `over`: the music bed it was mixed over. `level`: as on `saying`, plus
   `limited`.
+- `flow`, on `saying` and `said`, when music played on the line's device
+  ([flow](mouth.md)). Held for a downbeat: `hold: "bar"`, `bar` and `beat`
+  (the downbeat its stress landed on), `downbeat_s` (that downbeat, in the
+  song's seconds), `word` (the stressed word), `onset_s` (its stressed
+  vowel, in the render) and `onset_from`, `start_frame` and `stress_frame`
+  (frames of the music), `waited_s`, `locate_s`, and `moved`: null, or
+  each downbeat it could not make (`from_bar`, `why`). Spoken at once:
+  `hold: "none"` and `why`. `located: "ahead"` when its stress was found
+  before its turn (then `locate_s` is that search's time, off the turn's
+  path), and `locate_wait_s` when the turn still waited 0.01 s or more for a
+  stress search: one still running ahead, or another line's. A turn waits
+  at most 4 s for it (`hold: none`, why "the locate took too long (over
+  4 s)", with `locate_wait_s` and no `locate_s`). `placed: "ahead"`
+  when the line was placed on its bar while the line before played, and
+  `adopted_after_s` when it had begun that long before the player turned to it
+  (then `waited_s` is 0; otherwise `waited_s` is from the turn to its first
+  frame, as for every flow line). Such a line's `saying` row carries
+  `first_frame_ts`, the time of its first frame, back-dated from the frames
+  the mixer had taken. A line with no music under it has no `flow`.
+  A clone's line also carries `clone`, whether it flowed or not, once the
+  line-up has answered: `estimate_s` (the stressed vowel carried from the
+  Kokoro references, in the render), `how` (`limited` or `free`, the warp
+  taken), `refs`, `spread_ms` (the references' spread), `gap_ms` (how far
+  apart the two warps landed; null when only one lined it up), `words` (how
+  well the words heard match the line, 0 to 1), `heard` (what the
+  speech-to-text engine heard), and the seconds each part took: `refs_s`,
+  `warps_s` and `words_s`.
 - On a barge-in cut: `cut_by`, `cut_how`, `barge_words` and
   `barge_words_from` name the words that cut it (`player.py:343`).
   `resume` (`will` or `won't`) with `resume_utt` and `resume_s`, or
   `resume_why`, says whether the line will be replayed
   (`player.py:818-846`).
 - `notice`: where the drop notice went, on a cut line or on a replay
-  heard in full (`player.py:245-255`).
+  heard in full (`player.py:267-290`). `pending <addr>` means its send
+  was queued: the `event: notice` row with the same `utt` says how it
+  ended (below).
 
 <!-- markdownlint-disable MD013 -->
 
@@ -442,6 +486,19 @@ The capture writes these (`src/ears/listen/loop.py`):
   partials, and the child is killed.
 - `speaker-split-error` (`loop.py:450`): the speaker labels could not be
   read. `detail`, written once.
+- `audio-gap` (`src/ears/lag.py`, `AudioClock`): on the mic or a call,
+  stream time and the time the audio came in were more than 0.25 s apart
+  (`GAP_BOUND_S`), so the capture moved its audio clock to the arrival.
+  `gap_s` is how far it moved: positive when audio was lost or came in
+  slower than real time, negative when audio came in sooner than the
+  clock allowed (a late burst catching up, or the system clock stepping
+  back). `frames` is the same in 30 ms frames. `at` is the stream second
+  the gap sits at, before the frame that showed it. `total_gap_s` is every
+  gap this capture has written, summed. Also `stream_s`, `text`, and the
+  mic's `input_overflows`. It is written before any line about the frame
+  that showed it. Audio that keeps coming in slowly writes one each time
+  the drift passes 0.25 s again. A lost word stays lost; the event says
+  how much audio went.
 - `recogniser-lag` (`src/ears/lag.py`, `LagAlarm`): a partial's `lag_s`,
   or a heartbeat's `lag_s` or `stt_backlog_s`, went over the threshold
   (`LAG_WARN_S`, 2 s; `$EARS_LAG_WARN_S`). Written once per
@@ -483,8 +540,9 @@ as the default, `mic`:
 - `room-off` (`ears-keeper.sh:1206`): a call went live, and the room's
   microphone is off until it ends. `device` is the call, for example
   `call:3`, plus `text`.
-- `room-on` (`ears-keeper.sh:1211`): the call ended and the room's
-  microphone is back. `device`, `text`.
+- `room-on` (`ears-keeper.sh:1211`): the room's microphone is back. The
+  call ended, or `room_on_call` was switched on in it: `text` says which.
+  `device`, `text`.
 - `ears-deaf` (`ears-keeper.sh:499`, `507`): a capture looks alive
   but hears nothing. `device` is the input it is on (`none` if unknown), and
   `text` reads `CHANNEL: CAUSE: DETAIL`, for example
@@ -520,6 +578,14 @@ music's `utt`:
 - `duck-skipped`: a dip the duck setting stopped. With `lane: "bed"`
   (`bed.py:372`) it carries `why`, `causes` and `by`. With `lane: "dj"`
   (`src/mouth/player.py:90`) it carries `why` and `by`.
+- `notice` (`src/mouth/notice.py:998`): a queued drop notice's send ended,
+  after the `said` row that reads `notice: pending <addr>`. `utt` is the
+  said line's, `to` the address, `outcome` `sent <addr>` or
+  `failed: <why>`, and `attempts` the tries of `message send` (1 or 2; 0
+  when none was made, as for a spent budget or a process that exited
+  first). `session` and `agent` are the line's. One has no `said` row
+  before it: the notice for a replay that could not be queued, whose `utt`
+  is the replay's.
 
 `src/ears/heard.py:56-66` also names `device-changed`, `wake-word`,
 `end-word`, `barge-in`, `call-started` and `call-ended`. Nothing in this
@@ -542,8 +608,9 @@ prints the folder, and one line pointing at it while the old folders still hold
 a file.
 
 - **`heard_YYYY-MM-DD.jsonl`** in `<root>/logs/conversations/`
-  ([the state root](#the-state-root); `~/.voicemode` in 0.1.0). Writer: `src/ears/heard.py:87-89`, `214-217`. It shows the heard log
-  above. The same in 0.1.0.
+  ([the state root](#the-state-root); `~/.voicemode` in 0.1.0). Writer:
+  `src/ears/heard.py:87-89`, `214-217`. It shows the heard log above. The
+  same in 0.1.0.
 - **`install.log`** in `~/.sessionkit/voice/log/` (it was `<root>/logs/install.log`
   before). Writer: `ears services
   install` (`src/ears/services.py`, `install_log_path`). Every real run
@@ -579,10 +646,10 @@ a file.
   `mouth_utt`.
   The keeper reads a row's `cover` field first: a number, and 0 or less
   is 0% covered. A row without it, from an older side-car that does not
-  write it, is read by its `why`: one ending `(0% of the line covered)` counts, and
-  one with a higher share, or with no `why` at all, is covered. Any other
-  row is passed over. The file is written only where the speakers
-  service runs.
+  write it, is read by its `why`: one ending `(0% of the line covered)`
+  counts, and one with a higher share, or with no `why` at all, is
+  covered. Any other row is passed over. The file is written only where
+  the speakers service runs.
   `ears services install` loads it only when asked (`--only`).
 - **`ears-keeper.log`** in `~/.sessionkit/voice/log/`. Writer: the keeper's
   launch agent, as stdout and stderr (`src/ears/services.py:717`), or the
@@ -636,24 +703,24 @@ a file.
   input: a FOLLOW move drops the wait, noted as `input is now DEVICE: the
   restart wait (Ns) is dropped`. A wait belongs to the input it was armed
   on, and it never holds a start on another input, whichever the keeper
-  reads first: the old capture's stop row or the move. `EARS_ZERO_BEATS` (4) of the room capture's
-  heartbeats in a row with `peak` 0 is DEAF, cause `zeros`, and the keeper
-  reopens that capture once (`reopening it, once`): a stop, and a fresh
-  start that no wait holds. If the fresh capture gives only zeros too, the
-  keeper holds (`still only zeros after the reopen: holding`) and restarts
-  nothing more. A heartbeat with `peak` above 0 ends it. When the target is
-  the built-in mic (the input whose `transport` is `builtin` in
-  `devices.json`; of two such inputs, such as a headset on the jack, the
-  one named like `MacBook Air Microphone`; while that file is stale, the
-  name alone), the keeper reads the lid at most every `EARS_LID_EVERY` s
-  (5) and notes each change as `lid: open -> closed`. Lid shut is DEAF,
-  cause `lid`: the keeper stops the room capture (`lid shut: stopping the
-  room capture, starting none`; one on the built-in at once, one on the
-  input the Mac left once the move has held `EARS_STABLE` loops), starts
-  none, and holds; it does not go
-  looking for another input. While that lasts, an input change is noted as
-  `not mailed, the room is DEAF (lid): ears: mic -> DEVICE`. The first
-  heartbeat with sound once the hold is over ends it.
+  reads first: the old capture's stop row or the move. `EARS_ZERO_BEATS`
+  (4) of the room capture's heartbeats in a row with `peak` 0 is DEAF,
+  cause `zeros`, and the keeper reopens that capture once (`reopening it,
+  once`): a stop, and a fresh start that no wait holds. If the fresh capture
+  gives only zeros too, the keeper holds (`still only zeros after the
+  reopen: holding`) and restarts nothing more. A heartbeat with `peak` above
+  0 ends it. When the target is the built-in mic (the input whose
+  `transport` is `builtin` in `devices.json`; of two such inputs, such as a
+  headset on the jack, the one named like `MacBook Air Microphone`; while
+  that file is stale, the name alone), the keeper reads the lid at most
+  every `EARS_LID_EVERY` s (5) and notes each change as `lid: open ->
+  closed`. Lid shut is DEAF, cause `lid`: the keeper stops the room capture
+  (`lid shut: stopping the room capture, starting none`; one on the built-in
+  at once, one on the input the Mac left once the move has held
+  `EARS_STABLE` loops), starts none, and holds; it does not go looking for
+  another input. While that lasts, an input change is noted as `not mailed,
+  the room is DEAF (lid): ears: mic -> DEVICE`. The first heartbeat with
+  sound once the hold is over ends it.
 - **`ears-keeper-capture.log`** in the keeper's `LOGDIR`
   (`keeper/ears-keeper.sh:96`). Writer: the room capture's stdout and
   stderr (`ears-keeper.sh:982`). It shows the capture's start-up and crash
@@ -665,7 +732,8 @@ a file.
   a mic's close did not return. What it heard goes to the heard log, not here.
 - **`ears-keeper-calls.log`** in the keeper's `LOGDIR`. Writer: `call-ears`,
   as stdout (`ears-keeper.sh:404`). It shows one `HH:MM:SS` line each
-  time a call's ear goes up or down (`keeper/call-ears:50-51`, `114-142`).
+  time a call's ear goes up or down, and one when a bot stops answering
+  and when that is over (`keeper/call-ears`, `live_calls()` and `main()`).
 - **`capture-N.log`**, one per call, in
   the call ears' folder: `<root>/call-ears/` (the state item `call-ears`), or
   `CALL_EARS_DIR`, or on a host that already has it, the old
@@ -713,14 +781,18 @@ a file.
   sent: `at`, `seq`, `to`, `rule`, `subject`, `exit`, `id`, and `err` if it
   failed. A room mail that carries `Ears-Addressed` adds `addressed`, the
   header's value (`ivy@<host>`, `everyone`): who the turn named. A mail
-  without the header has no `addressed`. A call-box mail is a row To `calls+<bot>-<N>` with a null `rule`. A
-  `rule` entry `<seat>@<host>=again` is a say-again the mouth replayed:
-  it woke nobody. One the mouth could not replay is written `=call` instead.
+  without the header has no `addressed`. A call-box mail is a row To
+  `calls+<bot>-<N>` with a null `rule`. A `rule` entry
+  `<seat>@<host>=again` is a say-again the mouth replayed: it woke nobody.
+  One the mouth could not replay is written `=call` instead.
 - **`ears-mouth.log`** in `~/.sessionkit/voice/log/`. Writer: the `mouth mail`
   launch agent, as stdout and stderr (`src/ears/services.py:717`). The
   player runs inside it and prints its records there: `kind: barge`
   decisions and duck records (`src/mouth/player.py:259-266`), and one line
-  per drop notice (`src/mouth/notice.py:542`). A notice that fails adds
+  per drop notice (`src/mouth/notice.py:1203`), plus one more, with
+  `attempts`, when a queued send ends. A try that timed out and is tried
+  again adds `mouth: notice to <addr> timed out after 30.0s; trying once
+  more with the same Message-ID`. A notice that fails adds
   `mouth: ERROR: notice to <addr> failed: ...`. At the Nth notice in a row
   that fails (`notice_alert_after`, 3 by default) one more line follows,
   `mouth: ERROR: notice alert: <n> notices in a row failed; queued for the
@@ -779,12 +851,12 @@ a file.
   for anything written before the move.
 - **The call ears' folder** was `~/.<agent>/call-ears`, under the agent's
   own dot-folder. It moved to `${XDG_STATE_HOME:-~/.local/state}/ears/call-ears`
-  after 0.1.0, and from 0.3.3 a new host keeps it in `<root>/call-ears` (a host that
-  already has the XDG folder keeps it there).
+  after 0.1.0, and from 0.3.3 a new host keeps it in `<root>/call-ears`
+  (a host that already has the XDG folder keeps it there).
 - **The heard log** has the same path and the same five kinds. These
   fields and events are new since 0.1.0, so a 0.1.0 log never has them:
-  - the `vad`, `missed-reply`, `missed-reply-off`, `missed-reply-error` and
-    `duck-skipped` events;
+  - the `vad`, `missed-reply`, `missed-reply-off`, `missed-reply-error`,
+    `duck-skipped` and `audio-gap` events;
   - `speech_prob_max`, `pid` and `code` on `heartbeat`, and `missed_reply_s`,
     `record`, `record_from` and `record_invalid` on `listen-started`;
   - `audio_ts` and `lag_s` on `partial`, `turn`, `turn-discarded`, `vad`

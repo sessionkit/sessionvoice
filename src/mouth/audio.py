@@ -116,7 +116,8 @@ def render(voice: str, text: str, out: Path, *, backend: str = "auto",
             "made": False}
     if if_missing and out.exists():
         return info
-    data = pcm16(be.stream(text, sends, speed))
+    from . import flow as _flow   # a cue's stars are never read aloud, here as in a line
+    data = pcm16(be.stream(_flow.voice_text(text), sends, speed))
     if not data:
         raise ValueError(f"{be.name} returned no audio for {voice!r}")
     if out.suffix.lower() == ".wav":

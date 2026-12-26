@@ -149,7 +149,7 @@ def test_a_resumable_cut_end_to_end(env, told, resume_on):
     assert f'The replay of line {a["utt"]} ("{LINE}") was played in full.' in body
     assert "heard:  all of it" in body
     _no_may(body)
-    assert rows[r]["notice"].startswith("sent ")
+    assert rows[r]["notice"].startswith("pending ") and rows[r]["end"].startswith("sent ")
 
 
 def test_resume_acts_on_the_rows_decision_and_never_decides_again(env, monkeypatch):
@@ -184,6 +184,7 @@ def test_a_failed_replay_after_a_will_notice_is_told_dropped(env, told, monkeypa
     env.d.mkdir(parents=True, exist_ok=True)
     player._resume(env.d, item, {**CUT, "text_played_est": "First part. Sec",
                                  "resume": "will", "resume_utt": "abcdef012345", "resume_s": 5.0})
+    assert notice.drain(60)                       # the second notice goes on its own thread
     m = told()["abcdef012345"]
     assert m["Mouth-Notice"] == "resume-failed" and m["Priority"] == "non-urgent"
     body = m.get_content()
@@ -269,7 +270,7 @@ def test_second_notice_replayed_in_full(env, told):
     item = _replay()
     run_player(env.d).join(5)
     row = said(env.logs)[item["utt"]]
-    assert row["reason"] == "done" and row["notice"].startswith("sent ")
+    assert row["reason"] == "done" and row["end"].startswith("sent ")
     m = told()[item["utt"]]
     assert m["Priority"] == "non-urgent" and m["Subject"] == 'replayed in full: "five six seven"'
     assert f'The replay of line abc123def456 ("{LINE}") was played in full.' in m.get_content()

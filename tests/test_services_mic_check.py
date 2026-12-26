@@ -236,6 +236,16 @@ def test_an_existing_listen_false_is_off_too(fence, monkeypatch, capsys):
     assert rc == 0 and _mic_rows(out) == [mc.row(mc.NC_LISTEN_OFF)]
 
 
+@pytest.mark.parametrize("flags", [(), ("--listen",), ("--dry-run",)])
+def test_room_false_is_not_checked_and_keeps_the_exit(fence, monkeypatch, capsys, flags):
+    """The keeper starts no room capture: a wait could only end in NOT HEARD."""
+    _conf(fence, {"listen": True, "room": False})
+    _no_seams(fence, monkeypatch)
+    rc, out, err = _install(capsys, *flags)
+    assert rc == 0 and not _fail_lines(err)
+    assert _mic_rows(out) == [mc.row(mc.NC_ROOM_OFF)]
+
+
 def test_listen_on_a_fresh_install_runs_the_check(fence, capsys):
     rc, out, _ = _install(capsys, "--listen")
     assert rc == 0 and _mic_rows(out)[-1].startswith("mic    heard: ")

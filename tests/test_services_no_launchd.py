@@ -1,11 +1,12 @@
-"""EARS-522: on a host with no launchctl (Linux), `ears services status|install|uninstall` and
+"""EARS-522: on a host with neither launchctl nor Linux's systemd, `ears services status|install|uninstall` and
 `ears speakers`' restart refuse in one plain line and exit 2, never a launchctl traceback.
 
 The Doctor's Fedora dry run hit `FileNotFoundError: 'launchctl'` from services._launchctl, which
 ran launchctl with no lookup first. The missing host is faked here, never needed: shutil.which
 answers None for launchctl (the lookup services.has_launchd makes), and _launchctl raises what a
 real Linux host raises, so a verb that still reached it would fail the test, not pass it.
-weights and schema never reach launchctl, so they keep working there."""
+weights and schema never reach launchctl, so they keep working there. On Linux the three verbs
+are speech_linux's (test_ears_speech_linux.py), so the platform is faked too."""
 import os
 import shutil
 import subprocess
@@ -23,6 +24,7 @@ LINE = "ears services: macOS only (launchd)"
 @pytest.fixture
 def linux(fence, monkeypatch):
     """The fence, then no launchctl: the lookup misses it, and running it raises as on Linux."""
+    monkeypatch.setattr(sys, "platform", "freebsd15")
     real = shutil.which
     monkeypatch.setattr(shutil, "which", lambda cmd, *a, **k: None if cmd == "launchctl" else real(cmd, *a, **k))
 
@@ -96,7 +98,7 @@ def test_a_real_process_with_no_launchctl_on_path_refuses(tmp_path):
     empty = tmp_path / "bin"
     empty.mkdir()
     env = {**os.environ, "PATH": str(empty), "HOME": str(tmp_path / "home")}
-    r = subprocess.run([sys.executable, "-c", "import sys; from ears import cli; "
+    r = subprocess.run([sys.executable, "-c", "import sys; sys.platform = 'freebsd15'; from ears import cli; "
                         "sys.exit(cli.main(['services', 'status']))"],
                        capture_output=True, text=True, env=env, cwd=Path(__file__).resolve().parents[1],
                        timeout=60)

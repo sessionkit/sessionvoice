@@ -30,6 +30,14 @@ cut from the ring by its t0..t1. New here:
      audio position where the capture's tap began: the wall clock drifted 2.0 s in 21
      minutes on that call). Its row carries "leg": "call". Without them, call lines get no
      row, as before.
+  --device-refs DIR|off: a reference set per mic. DIR/SLUG/NAME.wav replaces NAME for lines
+     from the device whose slug is SLUG (the keeper's device_slug: airpods, macbook, else the
+     name's words joined by "-"). A device's set is the room set with those names replaced; a
+     device with no folder is named against the room set, as before. Each set is enrolled and
+     checked at start like the room set; one that fails its check falls back to the room set
+     with one line, and the side-car still starts. Default DIR: the folder of the --enroll
+     clips (refs/); off: no device sets. A row says which set named it: "refset" is room,
+     call or the slug.
   --call-dirs DIR:DIR: where the call dirs are: a Delta bot's (<stamp>-chat<C>-msg<N>/) and
      sessionphone's web calls (<N>/, N the 10-digit epoch second the call began).
      Default every agent's Delta bot, ~/.*/delta-chat/calls, and sessionphone's web calls,
@@ -124,6 +132,10 @@ ap.add_argument("--mouth-tail", type=float, default=1.5, metavar="S",
                 help="a heard line up to S s after a mouth line ends can still be its echo")
 ap.add_argument("--call-enroll", action="append", default=[], metavar="NAME=WAV",
                 help="references for call audio (a phone mic through Opus), one per person")
+ap.add_argument("--device-refs", default="", metavar="DIR|off",
+                help="per-mic reference sets: DIR/SLUG/NAME.wav replaces NAME for lines from the "
+                     "device with that slug (airpods, macbook, ...); default the folder of the "
+                     "--enroll clips; off: none, every mic line against the room set")
 ap.add_argument("--call-dirs", default=CALL_DIRS, metavar="DIR:DIR",
                 help="the call dirs' roots, each holding <stamp>-chat<C>-msg<N>/ (a Delta bot) or <N>/ "
                      "(a sessionphone web call); a DIR may be a glob (default "
@@ -272,6 +284,72 @@ ROOM = enroll(a.enroll, "room") if model is not None else None
 CALL = enroll(a.call_enroll, "call") if model is not None else None
 names = ROOM["names"] if ROOM else []
 
+def device_slug(name):
+    """The keeper's device_slug (keeper/ears-mail.py), a stdlib copy: this venv imports
+    nothing from ears (tests/test_speakers_device_refs.py holds them equal). airpods for any
+    AirPods input, macbook for the built-in mic, else the name's lower-case words joined by
+    "-"; None for no name or a BlackHole input (a call tap)."""
+    n = str(name or "").lower()
+    if not n or "blackhole" in n:
+        return None
+    if "airpods" in n:
+        return "airpods"
+    if "macbook" in n:
+        return "macbook"
+    return re.sub(r"[^a-z0-9]+", "-", n).strip("-") or None
+def device_refs_dir():
+    """Where the per-mic sets are: --device-refs, else the folder of the first --enroll clip
+    (refs/); None for off, no room set, or no such folder."""
+    if a.device_refs.strip().lower() == "off" or not a.enroll:
+        return None
+    d = Path(a.device_refs) if a.device_refs.strip() else Path(a.enroll[0].split("=", 1)[1]).parent
+    return d if d.is_dir() else None
+def enroll_devices():
+    """{slug: set} for each DIR/SLUG/ that holds a clip for a name in the room set: the room set
+    with those names replaced, enrolled and checked as the room set is (its "replaced" lists
+    them). A clip for a name the room set lacks is left out, and said. A set that fails its
+    check, or cannot be read, falls back to the room set with one line: the side-car starts."""
+    d = device_refs_dir() if model is not None and ROOM else None
+    if d is None:
+        return {}
+    room = [spec.split("=", 1) for spec in a.enroll]
+    out = {}
+    for sub in sorted(p for p in d.iterdir() if p.is_dir() and not p.name.startswith(".")):
+        clips = {w.stem: w for w in sorted(sub.glob("*.wav"))}
+        if not clips:
+            continue
+        slug = sub.name
+        extra = sorted(set(clips) - {n for n, _ in room})
+        if extra:
+            say(f"device {slug}: {', '.join(extra)} not in the room set - left out (a device set "
+                "only replaces a room name)")
+        replaced = [n for n, _ in room if n in clips]
+        if not replaced:
+            continue
+        try:
+            got = enroll([f"{n}={clips.get(n, w)}" for n, w in room], f"device {slug}")
+        except SystemExit as e:
+            say(f"device {slug}: its set failed its check ({e.code}); its lines use the room set")
+            continue
+        except Exception as e:  # an unreadable clip: the room set, never a dead side-car
+            say(f"device {slug}: its set could not be read ({type(e).__name__}: {e}); its lines "
+                "use the room set")
+            continue
+        got["replaced"] = replaced
+        out[slug] = got
+        say(f"device {slug}: its own {', '.join(replaced)}; the rest from the room set")
+    return out
+DEVICE = enroll_devices()
+def refset_for(r, leg=None):
+    """(the set a line is labelled against, its name for the row): a call line the call set,
+    a mic line its device's set when that device has one, else the room set."""
+    if leg == "call":
+        return CALL, "call"
+    slug = device_slug(r.get("device"))
+    if slug in DEVICE:
+        return DEVICE[slug], slug
+    return ROOM, "room"
+
 def label(seg, refset=None):
     rs = refset or ROOM
     t = time.perf_counter()
@@ -380,11 +458,13 @@ def record(r, seg, w0, w1, day, cover=None, why=None, leg=None):
         write_wav(d / f"{r['seq']}.wav", seg); (d / f"{r['seq']}.json").write_text(json.dumps(rec))
         say(f"{r['seq']} {r['kind']:7s} rec {len(seg)/SR:4.1f}s  {rec['text'][:70]}")
         return
+    refset = None   # the set that named the line; a line with no audio was named by none
     if seg is None or not len(seg):
         who, fr, frames, ms, utt, by_mouth = "unheard", {}, 0, 0.0, None, False
         why = why or f"no audio from {r.get('device')!r}"
     else:
-        who, fr, frames, ms = label(seg, CALL if leg == "call" else None)
+        refs_used, refset = refset_for(r, leg)
+        who, fr, frames, ms = label(seg, refs_used)
         who, why = unheard_why(who, r.get("text", ""), seg)
         heard_as = who
         who, fr, utt = mouth_name(who, fr, r.get("text", ""), w0, w1, mouth, a.mouth_tail, agent_refs)
@@ -400,6 +480,7 @@ def record(r, seg, w0, w1, day, cover=None, why=None, leg=None):
             "by": "speaker-sidecar2",
             "at": dt.datetime.now().astimezone().isoformat(timespec="milliseconds"), "v": 2,
             **({"leg": leg} if leg else {}),
+            **({"refset": refset} if refset else {}),
             # the line's covered share, 0..1, whenever it is known: the keeper reads it, not why
             **({"cover": round(float(cover), 2)} if cover is not None else {}),
             **({"why": why} if why else {}), **({"mouth_utt": utt} if utt else {}),
@@ -652,9 +733,10 @@ def call_dir(n, roots):
     for root in roots:
         if not root: continue
         r = Path(root).expanduser()
+        # glob from the last plain dir, not from /: a fence need not let us list / for it
+        i = next((i for i, part in enumerate(r.parts) if any(c in part for c in "*?[")), None)
         try:
-            bases = (Path(r.anchor).glob(str(r.relative_to(r.anchor))) if r.is_absolute()
-                     and any(c in str(r) for c in "*?[") else [r])
+            bases = [r] if i is None else Path(*r.parts[:i]).glob(str(Path(*r.parts[i:])))
             for b in bases: found += [d for d in (*b.glob(f"*-msg{n}"), b / n) if d.is_dir()]
         except (OSError, ValueError): pass
     return max(found, key=lambda d: d.name) if found else None
@@ -782,7 +864,8 @@ def drain(now, day):
         seg, cover = ring.cut(w0, w1, r.get("device"))
         record(r, seg if cover >= a.cover else None, w0, w1, day, cover)
 day, f = open_today()
-say(f"following {f.name}; mode: {'record-only -> ' + a.record_only if a.record_only else 'label ' + ','.join(names) + ('; call ' + ','.join(CALL['names']) if CALL else '')}")
+own = "".join(f"; {k} own {','.join(v['replaced'])}" for k, v in DEVICE.items())
+say(f"following {f.name}; mode: {'record-only -> ' + a.record_only if a.record_only else 'label ' + ','.join(names) + ('; call ' + ','.join(CALL['names']) if CALL else '') + own}")
 while not (a.stop_file and Path(a.stop_file).exists()):
     line = f.readline()
     if not line:

@@ -31,7 +31,8 @@ Rules:
   tuple swapped whole: two threads racing on an expired stamp just read twice.
 
 ``python -m ears.operator_config address|mailbox|json`` prints one value (or an
-empty line) and always exits 0; the keeper uses ``address``.
+empty line) and always exits 0. The keeper uses ``notify``: two lines, the address
+and, when the lookup FAILED, why, so that it can ask again (``notify()``).
 
 Standard library only; ``subprocess`` and ``shutil`` are imported where used, so
 ``import mouth`` stays cheap.
@@ -110,8 +111,9 @@ def parse(data) -> Operator:
     return Operator(operator, mailbox.lower() if mailbox else None, priv)
 
 
-def _read(timeout: float) -> tuple[Operator, Optional[str]]:
-    """(answer, reason): reason is off/absent/failed/unconfigured, or None when configured."""
+def _read(timeout: float, say=lambda why: None) -> tuple[Operator, Optional[str]]:
+    """(answer, reason): reason is off/absent/failed/unconfigured, or None when configured.
+    ``say`` is told, in words, why a lookup gave no answer at all (absent or failed)."""
     if _off():
         return NOTHING, OFF
     import shutil
@@ -119,16 +121,23 @@ def _read(timeout: float) -> tuple[Operator, Optional[str]]:
 
     exe = shutil.which("session")
     if not exe:
+        say("no `session` on PATH")
         return NOTHING, ABSENT
     try:
         r = subprocess.run([exe, "operator"], capture_output=True, text=True,
                            timeout=timeout, check=False)
         if r.returncode != 0:
+            say(f"`session operator` exited {r.returncode}")
             return NOTHING, FAILED
         data = json.loads(r.stdout)
-    except (OSError, subprocess.SubprocessError, ValueError):
+    except subprocess.TimeoutExpired:
+        say(f"`session operator` gave no answer in {timeout:g} s")
+        return NOTHING, FAILED
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        say(f"`session operator` failed: {type(e).__name__}")
         return NOTHING, FAILED
     if not isinstance(data, dict):
+        say("`session operator` printed no JSON object")
         return NOTHING, FAILED
     op = parse(data)
     return op, (None if op.privileged else UNCONFIGURED)
@@ -203,11 +212,25 @@ def address() -> str:
     Only a configured block (``privileged`` non-empty) gives one, so
     ``AGENT_OPERATOR_ADDR`` alone gives "": the keeper mails nobody and
     ``ears services install`` says its notices are log only."""
-    op = current()
+    return _address(current())
+
+
+def _address(op: Operator) -> str:
     return (op.operator or "") if op.privileged else ""
 
 
+def notify() -> tuple[str, str]:
+    """``(address, why)`` for the keeper, asked now, never from the cache. ``why`` is
+    "" when the lookup answered, even if the answer is nobody (nothing configured, or the
+    off switch): keep it. Else it says what went wrong, and a later lookup may answer."""
+    why: list = []
+    op, _ = _read(TIMEOUT_S, why.append)
+    return _address(op), "".join(why)
+
+
 def _value(what: str) -> str:
+    if what == "notify":
+        return "\n".join(notify())
     op = current()
     if what == "address":           # only when configured: AGENT_OPERATOR_ADDR alone gives nobody
         return address()
@@ -220,12 +243,12 @@ def _value(what: str) -> str:
 
 
 def main(argv: Optional[list] = None) -> int:
-    """``address|mailbox|json``: print it (or an empty line). Always 0."""
+    """``address|mailbox|json|notify``: print it (or an empty line). Always 0."""
     args = sys.argv[1:] if argv is None else argv
     try:
         out = _value(args[0] if len(args) == 1 else "")
     except ValueError:
-        print("usage: python -m ears.operator_config address|mailbox|json", file=sys.stderr)
+        print("usage: python -m ears.operator_config address|mailbox|json|notify", file=sys.stderr)
         out = ""
     except Exception as e:  # noqa: BLE001 - never fail the keeper's start
         print(f"operator_config: {e}", file=sys.stderr)

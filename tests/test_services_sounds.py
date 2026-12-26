@@ -14,6 +14,7 @@ import ast
 import os
 import plistlib
 import re
+import subprocess
 import sys
 from importlib.resources import files
 from pathlib import Path
@@ -332,3 +333,25 @@ def test_status_reports_both(snd, capsys):
     out = capsys.readouterr().out
     assert re.search(r"^ears-sounds\s+running, pid 101$", out, re.M), out
     assert re.search(r"^mouth-sounds\s+loaded, not running$", out, re.M), out
+
+
+@pytest.mark.parametrize("rc, says", [(0, "loaded, not running"), (113, services.NOT_LOADED), (125, services.NOT_LOADED)])
+def test_a_plist_on_disk_is_no_loaded_job(snd, capsys, monkeypatch, rc, says):
+    """125 is what launchd answers for a user who is not logged in at the screen."""
+    services.main(["install", "--only", "sounds"])
+    snd["listed"].clear()
+    was, asked = services._launchctl, []
+
+    def launchctl(*a, **k):
+        if a[0] != "print":
+            return was(*a, **k)
+        asked.append(a[1])
+        return subprocess.CompletedProcess(a, rc, "", "")
+
+    monkeypatch.setattr(services, "_launchctl", launchctl)
+    capsys.readouterr()
+    services.status()
+    out = capsys.readouterr().out
+    for job in JOBS:
+        assert re.search(rf"^{job}\s+{says}$", out, re.M), out
+        assert f"gui/{os.getuid()}/{LABELS[job]}" in asked

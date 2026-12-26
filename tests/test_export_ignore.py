@@ -210,6 +210,12 @@ def test_the_openspec_pointer_is_still_tracked():
     assert tracked, f"{OPENSPEC_POINTER} is not tracked: the archive check would pass vacuously"
 
 
+def test_our_own_mlx_audio_suite_is_not_in_the_archive(archive_names):
+    """It names our computers and mails our own addresses. Its tests need it, so they stay too."""
+    found = [n for n in archive_names if n.startswith("checks") or "mlx_audio_suite" in n]
+    assert not found, f"the mlx-audio suite ships in `git archive HEAD`: {found}"
+
+
 @pytest.mark.parametrize("path", IGNORED)
 def test_the_internal_note_is_not_in_the_archive(archive, path):
     assert path not in archive, f"{path} ships in `git archive HEAD`: export-ignore it"

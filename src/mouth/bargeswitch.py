@@ -40,11 +40,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import scopes
+
 BARGE_JSON = "barge.json"
 #: The order, said once: the schema's ``barge_words`` text and ``mouth barge --help``
 #: carry this exact line, and a test holds them to it.
-PRECEDENCE = ("per-line --barge-words/--no-barge > the mouth barge override > the user's "
-              "barge_* settings > $MOUTH_BARGE_WORDS (N only) > built-in")
+PRECEDENCE = ("per-line --barge-words/--no-barge > mouth flow on (call > device > host) > the mouth barge "
+              "override (call > device > host) > standing route values (mouth.json devices.<who>.routes) > standing device values (mouth.json devices) > the user's barge_* settings > $MOUTH_BARGE_WORDS (N only) > built-in")
 #: An override with no ``--for`` lasts an hour, as ``mouth duck``'s.
 OVERRIDE_DEFAULT_S = 3600.0
 #: The values an override may set, as the record and the policy name them.
@@ -54,8 +56,8 @@ KEYS = ("words", "duck_level", "duck_max_s", "ignore")
 clock: Callable[[], float] = time.time
 
 
-def path(d: Path) -> Path:
-    return Path(d) / BARGE_JSON
+def path(d: Path, scope: str = "host", key: Optional[str] = None) -> Path:
+    return scopes.path_for(d, BARGE_JSON, scope, key)
 
 
 def _now(now: Optional[float]) -> float:
@@ -128,7 +130,10 @@ def check_ignore(v) -> list:
 def _valid(rec) -> Optional[dict]:
     """The record if it has the shape ``set`` writes, else None: a hand-edited or
     half-written file is as if there were none."""
-    if not isinstance(rec, dict) or not all(_num(rec.get(k)) for k in ("until", "set_t")):
+    if not isinstance(rec, dict) or not _num(rec.get("set_t")):
+        return None
+    if not _num(rec.get("until")) and not (rec.get("until") is None and "until" in rec
+                                           and rec.get("scope") == "call"):
         return None
     if not any(k in rec for k in KEYS) or not isinstance(rec.get("ignore", []), list):
         return None
@@ -146,26 +151,40 @@ def _valid(rec) -> Optional[dict]:
     return rec
 
 
-def read(d: Path) -> Optional[dict]:
+def read(d: Path, *, scope: str = "host", key: Optional[str] = None) -> Optional[dict]:
     """The override as written, expired or not; None if there is none or it is
     unreadable. Read once a line (``hold.barge_policy``), so no cache."""
     try:
-        return _valid(json.loads(path(d).read_text()))
+        return _valid(json.loads(path(d, scope, key).read_text()))
     except (OSError, ValueError):
         return None
 
 
-def state(d: Path, now: Optional[float] = None) -> Optional[dict]:
+def state(d: Path, now: Optional[float] = None, *, scope: str = "host", key: Optional[str] = None) -> Optional[dict]:
     """The LIVE override at ``now``, or None when there is none or it has
     expired (``now >= until``)."""
-    rec = read(d)
-    if rec is None or _now(now) >= rec["until"]:
+    rec = read(d, scope=scope, key=key)
+    if rec is None or (rec["until"] is not None and _now(now) >= rec["until"]):
         return None
     return rec
 
 
+def state_for(d: Path, device: Optional[str], now: Optional[float] = None, *,
+              live_calls=None) -> tuple[Optional[dict], Optional[str]]:
+    """The first LIVE override down ``scopes.chain(device)`` (call, device, host):
+    ``(record, scope)``, or ``(None, None)``."""
+    for scope, key in scopes.chain(device):
+        if scope == "call" and live_calls is not None and key not in live_calls:
+            continue    # the call is gone: its record no longer answers
+        rec = state(d, now, scope=scope, key=key)
+        if rec is not None:
+            return rec, scope
+    return None, None
+
+
 def set(d: Path, *, words=None, duck_level=None, duck_max_s=None, ignore=None,  # noqa: A001
-        for_s: Optional[float] = None, now: Optional[float] = None, by: Optional[str] = None) -> dict:
+        for_s: Optional[float] = None, now: Optional[float] = None, by: Optional[str] = None,
+        scope: str = "host", key: Optional[str] = None) -> dict:
     """Write an override for ``for_s`` seconds (else :data:`OVERRIDE_DEFAULT_S`),
     replacing any override. Each value is optional, at least one is given.
     Returns what it wrote. ValueError for a bad value, before anything is written."""
@@ -180,26 +199,27 @@ def set(d: Path, *, words=None, duck_level=None, duck_max_s=None, ignore=None,  
         rec["ignore"] = check_ignore(ignore)
     if not rec:
         raise ValueError("mouth barge: say what to set: N or off, --duck, --duck-max or --ignore")
+    p = path(d, scope, key)   # ValueError for a bad scope or key, before a write
+    until_call = scope == "call" and for_s is None
     if for_s is None:
         for_s = OVERRIDE_DEFAULT_S
     if not _num(for_s) or for_s <= 0:
         raise ValueError("mouth barge: for_s is a number of seconds above 0")
     t = _now(now)
-    rec.update(set_t=t, until=t + float(for_s))
+    rec.update(set_t=t, until=None if until_call else t + float(for_s))
+    if scope != "host":
+        rec.update(scope=scope, key=key)
     if by:
         rec["by"] = str(by)
-    d = Path(d)
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / f".{BARGE_JSON}.{os.getpid()}.{threading.get_ident()}.part"
-    tmp.write_text(json.dumps(rec))
-    tmp.rename(path(d))
+    scopes.write_json(p, rec)
+    scopes.prune_calls(Path(d), BARGE_JSON, t)
     return rec
 
 
-def reset(d: Path) -> bool:
+def reset(d: Path, *, scope: str = "host", key: Optional[str] = None) -> bool:
     """Drop the override: the user and the default answer again at once. True if there was a file."""
     try:
-        path(d).unlink()
+        path(d, scope, key).unlink()
     except FileNotFoundError:
         return False
     return True
@@ -223,17 +243,24 @@ def _local(t: float) -> str:
     return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
 
 
-def shown(d: Path, now: Optional[float] = None) -> Optional[dict]:
+def shown(d: Path, now: Optional[float] = None, *, scope: str = "host", key: Optional[str] = None,
+          live_calls=None) -> Optional[dict]:
     """The override as ``mouth status`` and ``mouth barge`` show it, or None when
     there is no file: its values, then ``until`` and ``remaining_s`` while it is
     live, or ``expired_at`` once it has run out (the file stays until the next
     set or reset), and ``by``."""
-    rec = read(d)
+    if scope == "call" and live_calls is not None and key not in live_calls:
+        return None
+    rec = read(d, scope=scope, key=key)
     if rec is None:
         return None
     t = _now(now)
     out = {k: rec[k] for k in KEYS if k in rec}
-    if t < rec["until"]:
+    if scope != "host":
+        out.update(scope=scope, key=key)
+    if rec["until"] is None:
+        out["until_call_ends"] = True
+    elif t < rec["until"]:
         out.update(until=_local(rec["until"]), remaining_s=math.ceil(rec["until"] - t))
     else:
         out["expired_at"] = _local(rec["until"])

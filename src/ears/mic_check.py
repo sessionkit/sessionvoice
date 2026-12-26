@@ -91,6 +91,7 @@ NC_ONLY_NO_KEEPER = NOT_CHECKED + "--only has no keeper"
 #: the keeper was asked for, and a refusal above dropped it
 NC_NO_KEEPER = NOT_CHECKED + "no keeper in this run"
 NC_LISTEN_OFF = NOT_CHECKED + "listening is off; install with --listen to check now"
+NC_ROOM_OFF = NOT_CHECKED + 'the room mic is off in ears.json ("room": false)'
 NC_KEEPER_FAILED = NOT_CHECKED + "the keeper did not load (above)"
 NC_HAND_MADE = NOT_CHECKED + "the keeper here is hand-made ({label}); install did not load it"
 NC_OFF = NOT_CHECKED + BOUND_ENV + "=0"
@@ -264,8 +265,14 @@ def keeper_conf(path) -> dict:
 
 
 def listening(conf: Mapping) -> bool:
-    """The keeper's rule: the room's ear is off only for ``"listen": false``; a missing key is on."""
+    """The keeper's rule: every ear is off only for ``"listen": false``; a missing key is on."""
     return conf.get("listen") is not False
+
+
+def room_wanted(conf: Mapping) -> bool:
+    """The keeper's rule for the room's own switch: off only for ``"room": false``. It starts
+    no room capture then, so there is nothing to wait for."""
+    return conf.get("room") is not False
 
 
 def pinned(conf: Mapping) -> Optional[str]:

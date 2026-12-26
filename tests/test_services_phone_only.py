@@ -187,6 +187,12 @@ def test_a_size_the_docs_type_is_the_computed_total(doc):
         rows = re.findall(r"^\| The separator \|.*\n", text, re.M)
         assert len(rows) == 1, "docs/dependencies.md has no single separator row to leave out"
         text = text.replace(rows[0], "")
+    if doc == "docs/speech-server.md":     # Linux has smaller models of its own
+        from ears import lightmodels
+        m = re.search(r"^## On Linux\n.*?(?=^## )", text, re.M | re.S)
+        assert m, "docs/speech-server.md has no Linux section to leave out"
+        assert f"the models** ({services._size(lightmodels.TOTAL)})" in m[0]
+        text = text[:m.start()] + text[m.end():]
     paras = [p for p in text.split("\n\n") if "**Memory:**" not in p]   # RSS, not a download
     total = services._size(services.speech_weights_total())
     typed = {m for p in paras for m in re.findall(r"about (\d+(?:\.\d+)? GB)", _flat(p))}

@@ -25,6 +25,7 @@ Python 3.10-3.14 and [uv](https://docs.astral.sh/uv/).
     make sync                  # uv sync --locked: the dev group, from uv.lock (once)
     make test                  # uv run --locked pytest: the whole suite, offline
     make test ARGS="-k mouth"  # pytest flags pass through
+    make test ARGS="-n 12"     # the whole suite in parallel (pytest-xdist)
     make scan                  # the pre-publish scrub check (needs SESSIONKIT_SCAN)
     make pypi-dist             # what publish uploads: the tag's dists, README links pinned (needs SESSIONKIT_DIR)
 

@@ -80,6 +80,7 @@ def _room(fake, code, name="STOP-capture-keeper-203400"):
     return fake(code, "--source", "mic", "--device", "airpods", "--stop-file", fake.stop(name))
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_healthy_capture_stops_on_its_stop_file_and_is_never_signalled(fake):
     pid = _room(fake, HONOURS_STOP)
     rc, out, took = _stop(fake.pat)
@@ -89,6 +90,7 @@ def test_a_healthy_capture_stops_on_its_stop_file_and_is_never_signalled(fake):
     assert took < 1.5
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_capture_that_ignores_its_stop_file_gets_sigterm(fake):
     pid = _room(fake, IGNORES_STOP)
     rc, out, _ = _stop(fake.pat)
@@ -96,6 +98,7 @@ def test_a_capture_that_ignores_its_stop_file_gets_sigterm(fake):
     assert "after its stop file: SIGTERM" in out and "SIGKILL" not in out
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_wedged_capture_that_ignores_stop_and_sigterm_gets_sigkill(fake):
     """The capture: STOP file, then SIGTERM, then SIGKILL, each step noted."""
     pid = _room(fake, IGNORES_STOP_AND_TERM)
@@ -109,6 +112,7 @@ def test_a_wedged_capture_that_ignores_stop_and_sigterm_gets_sigkill(fake):
     assert 2 <= took < 6   # EARS_STOP_WAIT=1 + EARS_TERM_WAIT=1, then the kill
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_call_leg_and_a_foreign_capture_are_never_touched(fake):
     leg = fake(IGNORES_STOP, "--source", "call:5", "--stop-file", fake.stop("STOP-capture-keeper-000001"))
     tap = fake(IGNORES_STOP, "--source", "mic", "--device", "BlackHole", "--stop-file", fake.stop("STOP-call-tap"))
@@ -119,6 +123,7 @@ def test_a_call_leg_and_a_foreign_capture_are_never_touched(fake):
     assert not Path(fake.stop("STOP-capture-keeper-000001")).exists() and not Path(fake.stop("STOP-call-tap")).exists()
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_no_room_capture_is_nothing_to_stop(fake):
     tap = fake(IGNORES_STOP, "--source", "mic", "--device", "BlackHole", "--stop-file", fake.stop("STOP-call-tap"))
     rc, out, _ = _stop(fake.pat)

@@ -242,7 +242,7 @@ def _check_output(tmp_path, current, outputs, conf, *, devices=None, reads_fail=
     else:
         cf.write_text(json.dumps(conf))
     s = KEEPER.read_text()
-    body = (s[s.index("conf() {"):s.index("target() {")]
+    body = (s[s.index('conf_text=""'):s.index("target() {")]
             + s[s.index("OUT_EVERY="):s.index("listen_on() {")])
     script = (f"FOLLOW={follow}\nnote() {{ echo \"note: $*\"; }}\n"
               f"mail_me() {{ echo \"mail: $1\"; }}\n{body}\n"

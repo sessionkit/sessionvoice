@@ -1,0 +1,38 @@
+{"dt": 0.421, "kind": "saying", "source": "mouth", "utt": "a70d1d6c8ed1", "backend": "file", "requested_dt": 0.159, "device": "MacBook Speakers", "text": "[sound song.flac]"}
+{"dt": 0.552, "kind": "partial", "source": "mic", "audio_dt": 0.458, "device": "MacBook Microphone", "text": "rain"}
+{"dt": 1.152, "kind": "partial", "source": "mic", "audio_dt": 0.998, "device": "MacBook Microphone", "text": "cold"}
+{"dt": 2.98, "kind": "partial", "source": "mic", "audio_dt": 1.872, "device": "MacBook Microphone", "text": "may."}
+{"dt": 3.85, "kind": "turn", "source": "mic", "audio_dt": 1.848, "device": "MacBook Microphone", "text": "sit table lamp river quiet rain stone garden may."}
+{"dt": 8.951, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "duck", "device": "MacBook Speakers"}
+{"dt": 8.952, "kind": "saying", "source": "mouth", "utt": "f7d77e2c036d", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 8.357, "device": "MacBook Speakers", "text": "Apple window paper music."}
+{"dt": 10.842, "kind": "partial", "source": "mic", "audio_dt": 10.718, "device": "MacBook Microphone", "text": "Apple window"}
+{"dt": 11.245, "kind": "said", "source": "mouth", "utt": "f7d77e2c036d", "played_s": 1.825, "dur_s": 1.825, "reason": "done", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 8.357, "device": "MacBook Speakers"}
+{"dt": 11.471, "kind": "partial", "source": "mic", "audio_dt": 11.288, "device": "MacBook Microphone", "text": "paper"}
+{"dt": 12.189, "kind": "partial", "source": "mic", "audio_dt": 11.288, "device": "MacBook Microphone", "text": "music."}
+{"dt": 12.196, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "unduck", "device": "MacBook Speakers"}
+{"dt": 13.093, "kind": "turn", "source": "mic", "audio_dt": 11.088, "device": "MacBook Microphone", "text": "Apple window paper music, yellow"}
+{"dt": 13.733, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "duck", "device": "MacBook Speakers"}
+{"dt": 13.739, "kind": "saying", "source": "mouth", "utt": "df0b2109e41b", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 8.616, "device": "MacBook Speakers", "text": "Bridge window paper morning."}
+{"dt": 15.492, "kind": "partial", "source": "mic", "audio_dt": 15.368, "device": "MacBook Microphone", "text": "Bridge"}
+{"dt": 16.029, "kind": "partial", "source": "mic", "audio_dt": 15.938, "device": "MacBook Microphone", "text": "window paper"}
+{"dt": 16.182, "kind": "said", "source": "mouth", "utt": "df0b2109e41b", "played_s": 1.975, "dur_s": 1.975, "reason": "done", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 8.616, "device": "MacBook Speakers"}
+{"dt": 16.961, "kind": "partial", "source": "mic", "audio_dt": 15.938, "device": "MacBook Microphone", "text": "morning."}
+{"dt": 17.143, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "unduck", "device": "MacBook Speakers"}
+{"dt": 17.866, "kind": "turn", "source": "mic", "audio_dt": 15.858, "device": "MacBook Microphone", "text": "Bridge window paper morning."}
+{"dt": 20.729, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "duck", "device": "MacBook Speakers"}
+{"dt": 20.731, "kind": "saying", "source": "mouth", "utt": "c8c8667b085c", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 8.907, "device": "MacBook Speakers", "text": "Yellow Bridge stone orange paper table pencil"}
+{"dt": 22.451, "kind": "partial", "source": "mic", "audio_dt": 22.358, "device": "MacBook Microphone", "text": "Yellow Bridge"}
+{"dt": 23.052, "kind": "partial", "source": "mic", "audio_dt": 22.928, "device": "MacBook Microphone", "text": "stone orange paper"}
+{"dt": 23.183, "kind": "said", "source": "mouth", "utt": "c8c8667b085c", "played_s": 2.1, "dur_s": 2.1, "reason": "done", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 8.907, "device": "MacBook Speakers"}
+{"dt": 23.59, "kind": "partial", "source": "mic", "audio_dt": 23.468, "device": "MacBook Microphone", "text": "table"}
+{"dt": 24.141, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "unduck", "device": "MacBook Speakers"}
+{"dt": 24.401, "kind": "partial", "source": "mic", "audio_dt": 23.468, "device": "MacBook Microphone", "text": "pencil."}
+{"dt": 25.341, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "duck", "device": "MacBook Speakers"}
+{"dt": 25.344, "kind": "saying", "source": "mouth", "utt": "db4a75df05c3", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 9.155, "device": "MacBook Speakers", "text": "copper meadow ladder."}
+{"dt": 25.396, "kind": "turn", "source": "mic", "audio_dt": 23.388, "device": "MacBook Microphone", "text": "Yellow Bridge stone orange paper table pencil."}
+{"dt": 27.159, "kind": "partial", "source": "mic", "audio_dt": 27.038, "device": "MacBook Microphone", "text": "Copper"}
+{"dt": 27.456, "kind": "said", "source": "mouth", "utt": "db4a75df05c3", "played_s": 1.725, "dur_s": 1.725, "reason": "done", "hold": "turn-end", "hold_from": "room", "backend": "kokoro", "requested_dt": 9.155, "device": "MacBook Speakers"}
+{"dt": 27.762, "kind": "partial", "source": "mic", "audio_dt": 27.608, "device": "MacBook Microphone", "text": "meadow"}
+{"dt": 28.36, "kind": "partial", "source": "mic", "audio_dt": 27.608, "device": "MacBook Microphone", "text": "ladder"}
+{"dt": 28.406, "kind": "event", "source": "mouth", "utt": "a70d1d6c8ed1", "event": "unduck", "device": "MacBook Speakers"}
+{"dt": 29.296, "kind": "turn", "source": "mic", "audio_dt": 27.288, "device": "MacBook Microphone", "text": "Copper meadow ladder"}

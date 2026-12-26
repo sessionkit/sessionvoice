@@ -151,6 +151,7 @@ def test_call_url_refused_by_configure_too(no_talk_env):
     assert server.SETTINGS == before
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("via", ["flag", "env"])
 def test_call_url_refused_by_the_real_command(via):
     """`python -m talk serve` with a javascript: call URL exits non-zero, says why, and never binds."""

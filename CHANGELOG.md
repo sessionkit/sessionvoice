@@ -10,6 +10,52 @@ All notable changes to sessionvoice are documented here. The format is
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- Linux has its own speech server: `ears services install --only speech`. No
+  graphics card needed.
+- Turn off the room mic and keep your calls: "Listening (room mic)" in Settings.
+- Set barge-in (you talk, it stops) and ducking (sound drops while somebody
+  talks) for one device or call: `--device NAME`, `--call call:N`.
+- Lines land on the beat of a song: `mouth beats FILE`, then play it. Needs
+  `sessionvoice[flow]`, which the kit does not bring.
+- Hear when an agent copies or pastes: `mouth hook clipboard`, off until you add
+  it.
+- Queue a short sound between lines: `mouth cue SOUND`.
+- End an agent's turn with its spoken line: `mouth say --over`. Off until you
+  set `over` in mail.
+- Name speakers better with a set of voice samples for each microphone.
+- Send lines to another user's mouth: `mail_to` in the settings file.
+- Show Talk as one row inside another page: `?view=bar`.
+
+### Changed
+
+- Less waiting between lines: queued lines are made ahead.
+- A busy Mac no longer starves live talk. Run `ears services install` once to
+  get this.
+- A cut line's notice no longer holds up the next line.
+
+### Fixed
+
+- `ears services uninstall` left the microphone open if listening was on. Now it
+  stops.
+- On a call through a speaker or a car, the agent heard itself and cut its own
+  line.
+- A call that stalled lost the rest of the sentence. Now it waits up to 4
+  seconds and carries on.
+- After a long session you could not interrupt.
+- With the lid shut, the room went deaf.
+- The next line waited for the echo of the last one.
+- `ears services status` said "loaded" for a job that was not.
+- A call number held by two bots is refused, not guessed.
+
+### Removed
+
+- `heard-first --linger`, `EARS_LINGER` and `EARS_LIGHT`. The mail pager holds
+  that setting now.
+
 ## [0.4.0] - 2026-11-16
 
 ### Added: Talk has its own icon
@@ -51,6 +97,7 @@ All notable changes to sessionvoice are documented here. The format is
 - `mouth play --now` no longer cuts a spoken line: it stops only the song
   playing on that device, and plays at once. `mouth say --now` is not
   changed.
+
 ### Fixed: the keeper's notices say so when they fail
 
 - The keeper's own notices (mic changes, DEAF, a device gone or back, an
@@ -67,6 +114,7 @@ All notable changes to sessionvoice are documented here. The format is
 - The keeper sends its notices through the `ears-mail.py` beside it, so
   `ears services install keeper` now refuses a keeper with no `ears-mail.py`
   beside it, as it does one with no `call-ears`.
+
 ### Added: install checks the microphone while you are there
 
 - `ears services install --listen` turns the room's ear on
@@ -84,6 +132,7 @@ All notable changes to sessionvoice are documented here. The format is
   evidence goes to the install log.
 - `EARS_MIC_CHECK_S` sets the wait in seconds; `0` turns the check off for
   a run where nobody is at the Mac.
+
 ### Added: service files for `sessionkit service`
 
 - `ears services install` writes one file per service it loads,
@@ -153,6 +202,7 @@ All notable changes to sessionvoice are documented here. The format is
   that a barge-in's replay queues of it. No other line's rows change.
 - No drop notice is ever mailed about an alert line: its `said` row's
   `notice` is `none: an alert line, never mailed`.
+
 ### Fixed: a keeper restart no longer leaves the room capture on old code
 
 - The room capture is its own process, so a keeper restart (a deploy's or
@@ -189,6 +239,7 @@ All notable changes to sessionvoice are documented here. The format is
   it: nothing is written into another tool's folder or the play cache. Every
   reader and `mouth split` on that file use it; two files with the same bytes
   share it. A file never played by URL keeps `.<name>.d/` beside it.
+
 ### Changed: `mouth say` refuses a line over 300 characters unless `--long`
 
 - Spoken answers are kept short. `mouth say` now refuses a line of more
@@ -214,6 +265,7 @@ All notable changes to sessionvoice are documented here. The format is
   A resume, the rest of a line your words cut, is not capped: it waits for
   the end of your turn, so on headphones a line the ceiling released is not
   cut twice and lost.
+
 ### Changed: a clone line buffers 3 s before it plays, by default
 
 - A line a cloned voice speaks now waits for 3 s of its audio before its
@@ -224,6 +276,7 @@ All notable changes to sessionvoice are documented here. The format is
   `mouth.say(lead_s=S)`, a mail's `X-Mouth-Lead`, the caller's settings
   cascade, the host's mouth.json. `saying` logs the default as
   `lead_from: builtin`.
+
 ### Fixed: one transient 503 no longer fails the Silero VAD fetch
 
 - `ears install` and `ears services install` try the Silero VAD download
@@ -246,6 +299,7 @@ All notable changes to sessionvoice are documented here. The format is
   the flag read as "no network fetch at install", and the Silero fetch
   looked like a slip. A model already present, or linked from VoiceMode's
   copy, prints nothing new.
+
 ### Fixed
 
 - `ears services status`, `install` and `uninstall` on a host with no
@@ -254,6 +308,7 @@ All notable changes to sessionvoice are documented here. The format is
   traceback. `ears speakers name` refuses the same way where it would restart
   the job. `ears services weights` and `schema` never needed launchd and work
   as before.
+
 ### Fixed: `mouth say` and `mouth play` are From whoever ran them
 
 - A said or played line is From its sender, read from the environment the way
@@ -268,7 +323,8 @@ All notable changes to sessionvoice are documented here. The format is
   `X-Mouth-Agent: mouth`, so it reads back as it did. An amend, a resumed
   rest and a `mouth again` replay keep the line's own From
   (`src/mouth/sender.py`, `docs/mouth.md`).
-### Fixed
+
+### Fixed: talk drops no turn when a browser connects, nor at midnight
 
 - talk no longer drops a turn when a browser connects. `/events` sent the
   recent rows, then started the live stream at the log's end as it stood a
@@ -282,6 +338,7 @@ All notable changes to sessionvoice are documented here. The format is
   reads yesterday's log to its end and sends those rows first. A line left
   unfinished in yesterday's log is not sent, because its writer has moved on
   to the new day.
+
 ### Fixed: a missing ffmpeg now says that voice levelling is off
 
 - With no ffmpeg on PATH no voice can be measured, so every unmeasured voice
@@ -291,7 +348,8 @@ All notable changes to sessionvoice are documented here. The format is
   `"ffmpeg": false` beside `from: unmeasured`; and `mouth status` has
   `level.ffmpeg`. The line still plays, unlevelled, with no delay. With
   normalize off, or a voice that already has a gain, nothing is said.
-### Fixed
+
+### Fixed: Kokoro speaks each voice in its own accent
 
 - The mouth's Kokoro request now carries `lang_code`, the voice's first
   letter, when Kokoro knows it (`a b e f h i p j z`). Before, it sent none, so

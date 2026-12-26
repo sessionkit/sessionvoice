@@ -110,19 +110,23 @@ def test_anything_else_has_no_code(voice):
 
 # -- the wire -----------------------------------------------------------------------
 
+@pytest.mark.needs_localhost
 def test_bf_lily_asks_for_the_british_pipeline(stub):
     assert said("kokoro", "bf_lily", stub) == ("kokoro", body("bf_lily", lang_code="b"))
 
 
+@pytest.mark.needs_localhost
 def test_an_american_voice_asks_for_a(stub):
     assert said("kokoro", "af_heart", stub) == ("kokoro", body("af_heart", lang_code="a"))
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("voice, code", [("ff_siwis", "f"), ("jf_alpha", "j")])
 def test_a_non_english_voice_asks_for_its_language(stub, voice, code):
     assert said("kokoro", voice, stub) == ("kokoro", body(voice, lang_code=code))
 
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("voice", ["nonsense_voice", "xf_nobody"])
 def test_an_unknown_prefix_sends_the_body_it_always_did(stub, voice):
     name, sent = said("kokoro", voice, stub)
@@ -130,6 +134,7 @@ def test_an_unknown_prefix_sends_the_body_it_always_did(stub, voice):
     assert (name, sent) == ("kokoro", body(voice))
 
 
+@pytest.mark.needs_localhost
 def test_auto_derives_the_code_from_the_resolved_voice(stub, monkeypatch):
     """The code comes from the FINAL voice: a name the resolver maps to bf_lily is British."""
     def fake(expr):
@@ -142,6 +147,7 @@ def test_auto_derives_the_code_from_the_resolved_voice(stub, monkeypatch):
 
 # -- the clone path is untouched ----------------------------------------------------
 
+@pytest.mark.needs_localhost
 @pytest.mark.parametrize("voice", ["ivy", "bf_twin"])
 def test_a_clone_still_sends_auto(stub, monkeypatch, voice):
     """Even a clone named like a Kokoro voice keeps lang_code auto: the clone branch

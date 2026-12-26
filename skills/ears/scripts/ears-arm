@@ -12,9 +12,6 @@
 #         "hey everyone" wakes every seat by default, like @here in Slack;
 #         EARS_EVERYONE='all of you|everyone' replaces the words, '' turns it off
 #         the user's reply to YOUR last line wakes you too (EARS_REPLY=0 turns it off)
-#         EARS_LINGER=300: linger, every turn the user finishes wakes you until they
-#         have said nothing for 300 s, then exit 124 (re-arm without it);
-#         EARS_LIGHT is the old name and still works
 # any mode: EARS_SPEAKERS='alice,bob' passes --speakers to heard-first, so only
 #         a line the speaker side-car names as one of those wakes you (a
 #         heard-first with the speaker gate; for when another machine's mouth
@@ -93,25 +90,7 @@ case "$mode" in
          # user a question never woke for the answer, which named no seat:
          # the user had responded, and it had not heard. heard-first's
          # reply kind only fires when this seat spoke last. EARS_REPLY=0: off.
-         # EARS_LIGHT=S: the stairwell light (a timer: if the user speaks again within
-         # a set time of the last turn, you still
-         # continue).
-         # For S seconds every turn the user FINISHES wakes you, as in talk mode, then
-         # heard-first exits 124 and you re-arm without it: the light is off.
-         # Arm it after each exchange; each wake inside it pushes the switch
-         # again. It waits for the turn's end, so the reply rule's per-partial
-         # wakes are off while it's lit.
-         # LINGER: heard-first --linger S gives up after S seconds in which the user
-         # said nothing (a turn can run for more than a minute), and restarts
-         # its clock
-         # on every line of the user's, so a long turn is never cut off mid-flight, as
-         # --timeout did. EARS_LIGHT is the old name.
-         linger="${EARS_LINGER:-${EARS_LIGHT:-}}"
-         if [ -n "$linger" ]; then
-           rules+=(--rule turn); light=(--linger "$linger")
-         elif [ "${EARS_REPLY:-1}" = 1 ]; then
-           rules+=(--rule "reply:$seat")
-         fi
+         if [ "${EARS_REPLY:-1}" = 1 ]; then rules+=(--rule "reply:$seat"); fi
          [ "${EARS_NAME_FIRST:-0}" = 1 ] && rules+=(--rule "first:^\\W*${who}") ;;
   *) echo "ears-arm: unknown mode '$mode' (talk|alone|room)" >&2; exit 1 ;;
 esac
@@ -132,7 +111,7 @@ if [ -z "$hf" ]; then
   exit 127
 fi
 
-cmd=("$hf" --source mic,call --state "$state" "${rules[@]}" ${light[@]+"${light[@]}"})
+cmd=("$hf" --source mic,call --state "$state" "${rules[@]}")
 [ -n "${EARS_SPEAKERS:-}" ] && cmd+=(--speakers "$EARS_SPEAKERS")
 if [ "$dry" = 1 ]; then printf '%q ' "${cmd[@]}"; echo; exit 0; fi
 n=$("$(dirname "$0")/ears-count" "$seat" 2>/dev/null) || n=0

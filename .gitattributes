@@ -30,3 +30,9 @@ CHANGELOG.md merge=union
 # be left in the archive, empty. To ship the pointer, delete the two lines.
 /openspec export-ignore
 /openspec/** export-ignore
+
+# checks/ holds one thing: the suite that tries each new mlx-audio on our own
+# computers and mails what it finds to our own addresses. Its tests go with it.
+/checks export-ignore
+/checks/** export-ignore
+/tests/test_mlx_audio_suite_*.py export-ignore

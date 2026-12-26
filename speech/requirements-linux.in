@@ -1,0 +1,10 @@
+# The light speech server's own venv on Linux: src/ears/lightrun.py on :8890, Parakeet to hear and
+# Kokoro to speak, both by onnxruntime on the processor alone. Compiled into
+# requirements-linux.lock, which is what `ears services install --only speech` uses there:
+#   uv pip compile requirements-linux.in --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_28 --no-header --generate-hashes -o requirements-linux.lock
+# over the existing lock, so its pins hold; then put the lock's header back. Every pin has a wheel
+# for x86_64 and for aarch64 (glibc 2.28 or later), so no compiler is needed and nothing is built:
+# compiled with aarch64-manylinux_2_28 it is the same file to the byte.
+onnx-asr[cpu]==0.13.0
+kokoro-onnx==0.7.0

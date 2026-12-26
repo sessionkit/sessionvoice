@@ -55,9 +55,15 @@ and ``heartbeat`` also carries ``audio_ts`` (``listen-started``'s wall time plus
 the record's stream time) and ``lag_s`` (how late it was written). A heartbeat
 adds ``stt_backlog_s``, the age of the oldest chunk still waiting on the STT (in
 chunk mode partials can lag while the frame loop, and so the heartbeat, is on
-time), and the mic's ``input_overflows`` (dropped audio makes ``lag_s`` read
-large). A source that is not real time (an unpaced ``file:``) gets none of them:
-its stream time is not wall time.
+time), and the mic's ``input_overflows``. A source that is not real time (an
+unpaced ``file:``) gets none of them: its stream time is not wall time.
+
+Audio lost or slow. The mic and a call note when each frame ARRIVED
+(``arrived``), and the capture re-anchors ``audio_ts`` to it whenever stream time
+and arrival drift more than ``lag.GAP_BOUND_S`` apart, writing an ``audio-gap``
+event with the seconds (:class:`ears.lag.AudioClock`). It never waits for a counted
+overflow: the field's losses were never counted. Arrival is taken at the source, so
+a frame loop behind its audio still shows as ``lag_s``.
 
 When a partial's ``lag_s``, or a heartbeat's ``lag_s`` or ``stt_backlog_s``, goes
 over ``LAG_WARN_S`` (2 s), the capture writes ONE ``recogniser-lag`` event, and one
@@ -331,6 +337,9 @@ class _Capture:
         self._clock = clock
         self._live = bool(getattr(source, "realtime", True))
         self._wall0: Optional[float] = None
+        # wall0 re-anchored to when each frame ARRIVED, on a source that says
+        # (``arrived``: the mic's callback, a call's socket read). None: wall0 + stream time.
+        self._audio: Optional[lag.AudioClock] = None
         # one recogniser-lag event per episode, from partials and heartbeats
         self._lag_alarm = lag.LagAlarm()
 
@@ -341,12 +350,40 @@ class _Capture:
         self.cursor = self.sink.write(line)
         return self.cursor
 
-    def _stamp(self, stream_s: float) -> dict:
-        """``audio_ts`` and ``lag_s`` for a record whose audio ended at ``stream_s``, taken
-        now, just before the write; {} when the source has no wall clock (not real time)."""
+    def _audio_t(self, stream_s: float, *, start: bool = False) -> float:
+        """The wall time the audio at ``stream_s`` was spoken: re-anchored to its arrival
+        when the source stamps one (:class:`ears.lag.AudioClock`), else wall0 + stream time."""
+        if self._audio is not None:
+            return self._audio.wall(stream_s, start=start)
+        return self._wall0 + stream_s
+
+    def _stamp(self, stream_s: float, *, start: bool = False) -> dict:
+        """``audio_ts`` and ``lag_s`` for a record whose audio ended at ``stream_s`` (began,
+        with ``start``: a voice onset), taken now, just before the write; {} when the source
+        has no wall clock (not real time)."""
         if self._wall0 is None:
             return {}
-        return lag.stamp(self._wall0 + stream_s, self._clock())
+        return lag.stamp(self._audio_t(stream_s, start=start), self._clock())
+
+    def _arrived(self, t_frame: float) -> None:
+        """Re-anchor the audio clock to the frame just read, when the source says when it
+        arrived and the two have come apart past the bound; write the gap as an
+        ``audio-gap`` event, before any record of this frame. Never gated on a counted
+        overflow: the field's losses were never counted."""
+        if self._audio is None:
+            return
+        arrived = getattr(self.source, "arrived", None)
+        if arrived is None:
+            return
+        gap = self._audio.arrived(self.t, float(arrived), t_frame)
+        if gap is None:
+            return
+        gap_s = gap[lag.GAP_S]
+        overflows = getattr(self.source, "input_overflows", None)
+        self.event(lag.GAP_EVENT, **gap, frames=int(round(gap_s / FRAME_S)), stream_s=_r(self.t),
+                   **({"input_overflows": int(overflows)} if overflows is not None else {}),
+                   text=(f"stream clock {abs(gap_s):.2f} s {'behind' if gap_s > 0 else 'ahead of'} "
+                         f"the audio's arrival: re-anchored"))
 
     def _backlog_fields(self) -> dict:
         """A heartbeat's view of what its own ``lag_s`` cannot see: the oldest chunk still
@@ -354,7 +391,7 @@ class _Capture:
         out: dict = {}
         if self._wall0 is not None:
             oldest = self._pending[0][1].t1 if self._pending else None
-            out["stt_backlog_s"] = 0.0 if oldest is None else _r(max(0.0, self._clock() - (self._wall0 + oldest)))
+            out["stt_backlog_s"] = 0.0 if oldest is None else _r(max(0.0, self._clock() - self._audio_t(oldest)))
         overflows = getattr(self.source, "input_overflows", None)
         if overflows is not None:
             out["input_overflows"] = int(overflows)
@@ -767,6 +804,8 @@ class _Capture:
         try:
             if self._live:
                 self._wall0 = self._clock()  # the minimal audio clock
+                if hasattr(self.source, "arrived"):  # the source stamps each frame's arrival
+                    self._audio = lag.AudioClock(self._wall0)
             self.event(
                 heard.EV_LISTEN_STARTED,
                 detector=self.detector.name,
@@ -788,6 +827,7 @@ class _Capture:
                 progress()  # the watchdog's stamp: the frame loop is alive
                 t_frame = n * FRAME_S
                 self.t = (n + 1) * FRAME_S
+                self._arrived(t_frame)
                 self._level.add(frame)
                 verdict = self.detector.feed(frame)
                 edge = self._edges.feed(verdict.speech, t_frame)
@@ -795,7 +835,7 @@ class _Capture:
                     # written before the frame's partials: the onset is the
                     # earliest sign of the user's voice the mouth can act on
                     self.event(heard.EV_VAD, speech=edge[0], at=_r(edge[1]), stream_s=_r(self.t),
-                               by=self.detector.name, **self._stamp(edge[1]))
+                               by=self.detector.name, **self._stamp(edge[1], start=edge[0]))
                 if verdict.turn_started:
                     self._turn_t0 = t_frame
                 if self._parts is not None:

@@ -94,6 +94,7 @@ def tap(tmp_path):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_off_stops_the_ear_and_keeps_the_passthrough_and_on_brings_it_back(tap, sh):
     p = tap.up(sh)
     assert _wait_for(lambda: tap.n_starts() == 1 and (tap.dir / "capture.pid").exists())
@@ -119,6 +120,7 @@ def test_off_stops_the_ear_and_keeps_the_passthrough_and_on_brings_it_back(tap, 
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_down_while_paused_ends_both(tap, sh):
     p = tap.up(sh)
     assert _wait_for(lambda: tap.n_starts() == 1)
@@ -131,6 +133,7 @@ def test_down_while_paused_ends_both(tap, sh):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_up_while_off_starts_the_passthrough_and_no_ear_until_it_clears(tap, sh):
     tap.dir.mkdir(parents=True)
     (tap.dir / "LISTEN-OFF").touch()
@@ -146,6 +149,7 @@ def test_up_while_off_starts_the_passthrough_and_no_ear_until_it_clears(tap, sh)
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_down_ends_both_as_before(tap, sh):
     p = tap.up(sh)
     assert _wait_for(lambda: tap.n_starts() == 1 and (tap.dir / "capture.pid").exists())
@@ -157,6 +161,7 @@ def test_down_ends_both_as_before(tap, sh):
 
 
 @shells
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_a_capture_that_ends_by_itself_still_ends_the_tap(tap, sh):
     """Not a pause: no LISTEN-OFF, no STOP-ear. The tap ends and takes the passthrough, as before."""
     p = tap.up(sh, FAKE_DIE="1")

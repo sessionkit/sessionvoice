@@ -9,7 +9,9 @@ A line with ``hold="turn-end"`` stays in the queue, keeps its place, and is
 synthesised ahead so it starts at once, until the floor is free:
 
 - **speaking:** the newest mic record in the ears' heard log is a
-  ``partial`` with words in it (the user is mid-turn).
+  ``partial`` with words in it (the user is mid-turn). For the hold
+  (:func:`check`), a partial that is the mouth's own line coming back through
+  the mic, and a turn of nothing else, are not there (`_echo_partial`).
 - **free:** the newest mic record is a ``turn`` (the user's turn has ended), a
   ``turn-discarded`` or ``listen-stopped`` event (speech ended with no words,
   or the ears stopped), or
@@ -110,11 +112,25 @@ def _is_end(rec: dict) -> bool:
     return rec.get("kind") == "turn" or (rec.get("kind") == "event" and rec.get("event") in _ENDS)
 
 
-def _scan(directory: Optional[Path] = None, sources: tuple = MIC) -> tuple:
+#: How long after a mouth line ends (its ``said`` row) the mic may still be hearing it,
+#: by audio time (`_heard_t`). Measured on the MacBook Air speakers (27 Nov, four
+#: back-to-back lines): the echo's last partial was said up to 0.29 s after the line's
+#: ``said`` row, 0.64 s after its first frame plus its length. 1 s leaves room for a
+#: slower device and a recogniser that stamps the end of a word late.
+ECHO_TAIL_S = 1.0
+
+
+def _scan(directory: Optional[Path] = None, sources: tuple = MIC, drop_echo: bool = False) -> tuple:
     """(the newest floor-moving mic record, when the user's current turn began, when
     the user's last turn ended, when the newest record was SAID). Begin is the first
     worded partial after the last end, and only while the newest record is a
     partial; any of the times may be None.
+
+    ``drop_echo`` (the turn-end hold's floor, :func:`check`): a partial that is the
+    mouth's own line coming back through the mic (`_echo_partial`) moves nothing, as
+    if it were not there, and nor does a ``turn`` whose partials were all echo
+    (`_echo_turn`): it frees nothing new and starts no grace beat. Barge-in and the
+    bed's duck read the floor without it (they have their own tests).
 
     Begin and the newest record's time are AUDIO times (`_heard_t`), so a
     backlog the recogniser flushes late neither reads as the user
@@ -124,14 +140,19 @@ def _scan(directory: Optional[Path] = None, sources: tuple = MIC) -> tuple:
     are about when the system KNEW the user's turn was over."""
     newest, start, end_t = None, None, None          # start: (rec, lines, index)
     newest_at: Optional[tuple] = None
+    chunks = []
     for path in reversed(heard.log_files(directory)[-2:]):
         try:
             with open(path, "rb") as f:
                 f.seek(0, os.SEEK_END)
                 f.seek(max(0, f.tell() - _TAIL))
-                lines = f.read().split(b"\n")
+                chunks.append(f.read().split(b"\n"))
         except OSError:
             continue
+    mouth: list = []                                 # the mouth's lines, read once if needed
+    if drop_echo:
+        mouth = _mouth_lines(chunks)
+    for lines in chunks:
         for i in range(len(lines) - 2, -1, -1):  # the last piece is empty or a write in flight
             try:
                 rec = json.loads(lines[i])
@@ -139,6 +160,9 @@ def _scan(directory: Optional[Path] = None, sources: tuple = MIC) -> tuple:
                 continue
             if not isinstance(rec, dict) or rec.get("source", "mic") not in sources:
                 continue
+            if mouth and (_echo_partial(rec, lines, i, mouth) or (
+                    rec.get("kind") == "turn" and _echo_turn(lines, i, sources, mouth))):
+                continue   # the mouth heard itself: not the user's floor
             if rec.get("kind") == "partial" and str(rec.get("text") or "").strip():
                 if newest is None:
                     newest, newest_at = rec, (lines, i)
@@ -158,17 +182,120 @@ def _scan(directory: Optional[Path] = None, sources: tuple = MIC) -> tuple:
     return _scanned(newest, newest_at, start, end_t)
 
 
+def _said_at(rec: dict, lines: list, i: int) -> Optional[float]:
+    """When ``lines[i]``'s record was SAID (`_heard_t`), else when it arrived."""
+    key = _start_key(rec)          # an unstamped record: look up its capture's start
+    starts = {} if lag.audio_t(rec) is not None else {key: _start_before(lines, i, key)}
+    t = _heard_t(rec, starts)
+    return t if t is not None else _ts(rec)
+
+
 def _scanned(newest: Optional[dict], newest_at: Optional[tuple], start: Optional[tuple],
              end_t: Optional[float]) -> tuple:
     """`_scan`'s answer: the begin and the newest record resolved to audio time."""
-    def said(rec: dict, lines: list, i: int) -> Optional[float]:
-        key = _start_key(rec)          # an unstamped record: look up its capture's start
-        starts = {} if lag.audio_t(rec) is not None else {key: _start_before(lines, i, key)}
-        t = _heard_t(rec, starts)
-        return t if t is not None else _ts(rec)
-    start_t = said(*start) if start is not None else None
-    newest_t = said(newest, *newest_at) if newest is not None and newest_at is not None else None
+    start_t = _said_at(*start) if start is not None else None
+    newest_t = _said_at(newest, *newest_at) if newest is not None and newest_at is not None else None
     return newest, start_t, end_t, newest_t
+
+
+def _mouth_lines(chunks: list) -> list:
+    """``(first frame t, end t, text)`` for each line the mouth spoke in the heard
+    log's tails (``chunks``, lists of raw rows), on a device the mic can hear.
+
+    The first frame is the ``saying`` row's ``first_frame_ts`` when it has one (a line
+    placed on its bar ahead, that began before the player turned to it), else its
+    ``ts``; the end its ``said`` row's. With no
+    ``said`` row yet (it still plays, or the player died before writing one) the end is
+    the first frame plus the line's estimated length, as the player estimates it
+    (:data:`_CHARS_PER_S`), so a said row that never comes never leaves the line an
+    echo source for as long as its saying row stays in the tail. Left out: a line on a device the mic cannot hear
+    (`_private`: headphones, a call), whose words in the mic are the user's,
+    and a played file or a cue (``backend: file``, not a say-again replay), which
+    has no words of its own."""
+    says: dict = {}
+    ends: dict = {}
+    for lines in chunks:
+        for raw in lines:
+            if b"mouth" not in raw:
+                continue
+            try:
+                rec = json.loads(raw)
+            except (ValueError, UnicodeDecodeError):
+                continue
+            if not isinstance(rec, dict) or rec.get("source") != "mouth" or not rec.get("utt"):
+                continue
+            t = _ts(rec)
+            if t is None:
+                continue
+            if rec.get("kind") == "said":
+                ends[rec["utt"]] = t
+            elif rec.get("kind") == "saying" and str(rec.get("text") or "").strip() \
+                    and not (rec.get("backend") == "file" and not rec.get("again_of")) \
+                    and not _private(rec.get("device")):
+                speed = rec.get("speed")
+                speed = float(speed) if isinstance(speed, (int, float)) and speed > 0 else 1.0
+                # a line placed ahead that began before its turn: its true first frame
+                t = (_ts({"ts": rec["first_frame_ts"]}) or t) if rec.get("first_frame_ts") else t
+                says[rec["utt"]] = (t, str(rec["text"]), len(str(rec["text"])) / _CHARS_PER_S / speed)
+    return [(t, ends.get(utt, t + est), text) for utt, (t, text, est) in says.items()]
+
+
+def _echo_partial(rec: dict, lines: list, i: int, mouth: list) -> bool:
+    """Is ``lines[i]`` a worded mic partial that is the mouth's line coming back:
+    SAID (by audio time) while a line of ``mouth`` (`_mouth_lines`) was sounding,
+    from its first frame to :data:`ECHO_TAIL_S` past its end (its said row, else its
+    estimated end), and :func:`is_echo`
+    of that line's words?
+
+    :func:`is_echo` is the barge-in test: most of the partial must be ONE run of the
+    line's words, or the bag rule must hold. So a reply that begins by quoting the
+    line and goes on is no echo once its new words outweigh the quote, and holds the
+    next line as any reply does. A partial across the join of two lines played back to
+    back is tried against them joined, as well as against each alone. A one-word partial is an echo when the word is
+    anywhere in the line: the user's single word over the mouth waits for their
+    second before it holds."""
+    text = str(rec.get("text") or "")
+    if rec.get("kind") != "partial" or not text.strip():
+        return False
+    t = _said_at(rec, lines, i)
+    if t is None:
+        return False
+    if any(start <= t <= end + ECHO_TAIL_S and is_echo(text, line) for start, end, line in mouth):
+        return True
+    # Back to back, one partial can carry the tail of one line and the head of the next
+    # ("egg the bars"): against either alone no run reaches ECHO_RUN. So the lines that
+    # sounded inside the partial's own span (its stream seconds, t0..t1, back from its
+    # end) are also tried joined, in the order they played.
+    span = rec.get("t1", 0) - rec.get("t0", 0) \
+        if all(isinstance(rec.get(k), (int, float)) and not isinstance(rec.get(k), bool)
+               for k in ("t0", "t1")) else 0.0
+    began = t - max(0.0, float(span))
+    joined = sorted((start, line) for start, end, line in mouth
+                    if start <= t and began <= end + ECHO_TAIL_S)
+    return len(joined) >= 2 and is_echo(text, " ".join(line for _, line in joined))
+
+
+def _echo_turn(lines: list, i: int, sources: tuple, mouth: list) -> bool:
+    """Is the ``turn`` at ``lines[i]`` the close of echo alone: every worded partial
+    since the end before it (one at least) an echo (`_echo_partial`)? It looks inside
+    its own log's tail only, so a turn at the head of a new day's log whose partials
+    are in the day before is never an echo turn: that errs toward freeing the floor,
+    which a turn does anyway."""
+    seen = False
+    for j in range(i - 1, -1, -1):
+        try:
+            rec = json.loads(lines[j])
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(rec, dict) or rec.get("source", "mic") not in sources:
+            continue
+        if _is_end(rec):
+            break
+        if rec.get("kind") == "partial" and str(rec.get("text") or "").strip():
+            if not _echo_partial(rec, lines, j, mouth):
+                return False
+            seen = True
+    return seen
 
 
 def _ts(rec: dict) -> Optional[float]:
@@ -270,32 +397,35 @@ def _start_before(lines: list, i: int, key: tuple) -> Optional[float]:
 
 
 def _look(directory: Optional[Path] = None, now: Optional[float] = None,
-          max_age_s: float = 0.1, sources: tuple = MIC) -> tuple[Optional[dict], float]:
+          max_age_s: float = 0.1, sources: tuple = MIC,
+          drop_echo: bool = False) -> tuple[Optional[dict], float]:
     """The newest floor-moving mic record, and ``now``; cached for ``max_age_s``."""
-    rec, _, _, _, now = _look_floor(directory, now, max_age_s, sources)
+    rec, _, _, _, now = _look_floor(directory, now, max_age_s, sources, drop_echo)
     return rec, now
 
 
 def _look_floor(directory: Optional[Path] = None, now: Optional[float] = None,
-                max_age_s: float = 0.1, sources: tuple = MIC) -> tuple:
+                max_age_s: float = 0.1, sources: tuple = MIC, drop_echo: bool = False) -> tuple:
     """(newest floor record, turn start t, last end t, newest record's audio t,
     now): `_scan`, cached for ``max_age_s``."""
     now = time.time() if now is None else now
-    cache = _caches.setdefault(tuple(sources), {"t": 0.0, "v": None})
+    cache = _caches.setdefault((tuple(sources), drop_echo) if drop_echo else tuple(sources),
+                               {"t": 0.0, "v": None})
     if directory is None and cache["v"] is not None and now - cache["t"] < max_age_s:
         return (*cache["v"], now)
-    v = _scan(directory, tuple(sources))
+    v = _scan(directory, tuple(sources), drop_echo)
     if directory is None:
         cache.update(t=now, v=v)
     return (*v, now)
 
 
 def floor(directory: Optional[Path] = None, now: Optional[float] = None,
-          max_age_s: float = 0.1, sources: tuple = MIC) -> str:
+          max_age_s: float = 0.1, sources: tuple = MIC, drop_echo: bool = False) -> str:
     """``speaking`` or ``free`` (see the module doc). Cached for ``max_age_s``.
     The newest partial's age is from when the user SAID it (`_scan`), so a backlog
-    flushed late does not hold the floor for ``idle_s``."""
-    rec, _, _, t, now = _look_floor(directory, now, max_age_s, sources)
+    flushed late does not hold the floor for ``idle_s``. ``drop_echo``: the mouth's
+    own line heard by the mic is not the user speaking (`_scan`)."""
+    rec, _, _, t, now = _look_floor(directory, now, max_age_s, sources, drop_echo)
     if rec is not None and rec.get("kind") == "partial":
         age = now - t if t is not None else 0.0
         return "speaking" if age < idle_s() else "free"
@@ -340,8 +470,10 @@ def check(item: dict, now: Optional[float] = None, directory: Optional[Path] = N
     if held:
         # start_t is when the user BEGAN by audio time (`_scan`): a stale burst does not
         # make a line queued before it, but after the user's last real turn, ``stale``.
-        _, start_t, end_t, _, _ = _look_floor(directory, now, sources=ears)
-        speaking = floor(directory, now, sources=ears) == "speaking"
+        # the mouth's own line heard by the mic is not the user's turn (drop_echo): on the
+        # speakers it held the next line until its echo's turn ended
+        _, start_t, end_t, _, _ = _look_floor(directory, now, sources=ears, drop_echo=True)
+        speaking = floor(directory, now, sources=ears, drop_echo=True) == "speaking"
         if speaking:
             asked = item.get("requested_t")
             # an opener its sender held is old news once the user starts again; a line
@@ -352,7 +484,8 @@ def check(item: dict, now: Optional[float] = None, directory: Optional[Path] = N
             # a resume is not capped: on a barge device the ongoing turn cut the line
             # once already, a ceiling release would cut it again, and a replay is never
             # replayed (player NEVER_TWICE), so the line would be lost; it waits for the end
-            if item.get("resume_of") or not past_hold_max(asked, now, directory, ears):
+            if item.get("resume_of") or not past_hold_max(asked, now, directory, ears,
+                                                          drop_echo=True):
                 return "wait"
             # past the ceiling: the line goes on as if the floor were free, but the
             # turn has not ended, so its expiry clock (from the end) has not started
@@ -360,7 +493,7 @@ def check(item: dict, now: Optional[float] = None, directory: Optional[Path] = N
             base = max(float(item.get("requested_t") or now), end_t or 0.0)
             if now >= base + float(exp_s):
                 return "expire"
-        rec, _ = _look(directory, now, sources=ears)
+        rec, _ = _look(directory, now, sources=ears, drop_echo=True)
         t = _ts(rec) if rec is not None else None    # arrival: the end is when the system KNEW
         # The beat: a turn that ended less than grace_s ago might not be over.
         # ``now`` priority skips it (urgent lines do not wait a beat).
@@ -494,7 +627,8 @@ def hold_max_s(settings: Optional[dict] = None) -> tuple:
 
 
 def past_hold_max(requested_t, now: float, directory: Optional[Path] = None,
-                  sources: tuple = MIC, settings: Optional[dict] = None) -> bool:
+                  sources: tuple = MIC, settings: Optional[dict] = None,
+                  drop_echo: bool = False) -> bool:
     """Whether a line held while the user speaks has waited past the ceiling
     (`hold_max_s`) and may play: its age (``now - requested_t``) is past the
     ceiling and the user's words have a gap (the newest worded partial is
@@ -509,7 +643,7 @@ def past_hold_max(requested_t, now: float, directory: Optional[Path] = None,
         return False
     if age >= ceiling + HOLD_GAP_WINDOW_S:
         return True
-    _, _, _, said_t, now = _look_floor(directory, now, sources=sources)
+    _, _, _, said_t, now = _look_floor(directory, now, sources=sources, drop_echo=drop_echo)
     return said_t is not None and now - said_t >= HOLD_GAP_S
 
 
@@ -677,18 +811,41 @@ def barge_on() -> bool:
 BARGE_DEVICES = r"airpods|headphone|headset|buds|beats"
 
 
-def barge_device(name: Optional[str]) -> bool:
-    """Whether a line on output NAME may be cut by the user's words. A call
-    (``call:<N>``) always may: the phone cancels our echo, and
-    `barge_sources_for` lets only the call's own words cut it, on the same
-    word count as every line (`barge_words`). The device regex
-    never matches a call's name, so without this a call line could
-    not be cut."""
+def _private(name: Optional[str]) -> bool:
+    """Whether the mic cannot hear a line on output NAME: a call, or headphones by the
+    device regex. Not `barge_device`, which a barge value of its own makes true of a room
+    speaker too: that says the user may cut the line, not that the mic is deaf to it."""
     import re
     if name is not None and (str(name) == "call" or str(name).startswith("call:")):
         return True
     pat = envnames.get("MOUTH_BARGE_DEVICES", BARGE_DEVICES)
     return bool(name) and re.search(pat, str(name), re.I) is not None
+
+
+def barge_device(name: Optional[str], d: Optional[Path] = None, settings: Optional[dict] = None,
+                 now: Optional[float] = None) -> bool:
+    """Whether a line on output NAME may be cut by the user's words. A call
+    (``call:<N>``) always may: the phone cancels our echo, and
+    `barge_sources_for` lets only the call's own words cut it, on the same
+    word count as every line (`barge_words`). The device regex
+    never matches a call's name, so without this a call line could
+    not be cut. A device with a barge value of its own passes whatever the
+    regex says: a live ``mouth barge --device`` record (``d``, at ``now``) or a
+    standing value (mouth.json ``devices``, `standing`)."""
+    if _private(name):
+        return True
+    if name:
+        try:
+            from . import bargeswitch, standing, voices
+            if d is not None and bargeswitch.state(d, now, scope="device", key=str(name)) is not None:
+                return True
+            if settings is None and d is not None:
+                settings = voices.settings(d)
+            if any(k in standing.device_values(str(name), settings, d) for k in standing.BARGE_KEYS):
+                return True
+        except Exception:  # noqa: BLE001 - an unreadable value is as if unset; the regex still answers
+            pass
+    return False
 
 
 def _words(text: str) -> list:
@@ -1065,9 +1222,35 @@ def _layer_num(settings: dict, key: str, builtin: float, lo: float, hi: Optional
     return (int(v) if whole else float(v)), "user", "setting"
 
 
+ROUTES_MEMO_S = 1.0
+_ROUTES_MEMO: Optional[tuple[float, list, dict]] = None
+
+
+def _routes_probe(now: Optional[float] = None) -> tuple[list, dict]:
+    """The bot probe's ``(open, routes)``, kept for ``ROUTES_MEMO_S``.
+
+    One probe a line, as the player reads its barge settings once a line; a
+    route that changes reaches the next line; a probe that raised is not kept,
+    so a bot that times out costs its second on every line, as today.
+    """
+    global _ROUTES_MEMO
+    now = time.monotonic() if now is None else now
+    memo = _ROUTES_MEMO
+    if memo is not None and 0 <= now - memo[0] < ROUTES_MEMO_S:
+        return memo[1], memo[2]
+    from . import output
+    try:
+        live, _slow, routes = output._look_full()    # one probe: calls and routes
+    except Exception:
+        _ROUTES_MEMO = None
+        raise
+    _ROUTES_MEMO = (now, live, routes)
+    return live, routes
+
+
 def barge_policy(device: Optional[str] = None, item: Optional[dict] = None,
                  settings: Optional[dict] = None, d: Optional[Path] = None,
-                 now: Optional[float] = None) -> dict:
+                 now: Optional[float] = None, live_calls=None, route: Optional[str] = None) -> dict:
     """The ONE barge policy for a line, on a call or off it: each value with
     the layer that set it (``from``:
     ``default``, ``user`` or ``model``) and its source (``by``: ``builtin``,
@@ -1075,7 +1258,8 @@ def barge_policy(device: Optional[str] = None, item: Optional[dict] = None,
     wins (the order said once: `bargeswitch.PRECEDENCE`):
 
     - the model: first the line's own ``barge_words`` (``item``;
-      `line_barge_words`, ``by: argument``), N only; then the timed override,
+      `line_barge_words`, ``by: argument``), N only; then ``mouth flow on``
+      (`flowswitch`, ``by: flow``: N off and the duck level 100); then the timed override,
       ``mouth barge`` (`bargeswitch`, ``<d>/barge.json`` until it expires at
       ``now``, ``by: override``): N, ``duck_level``, ``duck_max_s``, and words
       added to the ignore list (a union: ``ignore_added``, never a removal).
@@ -1092,35 +1276,68 @@ def barge_policy(device: Optional[str] = None, item: Optional[dict] = None,
 
     Read ONCE a line by ``play_one``, which hands it to ``onset.for_line``; a
     change applies to the next line. With no ``item`` it is the host's answer
-    (``mouth status``, ``mouth barge``). ``device`` does not change it (one
-    policy). ``d`` is the mouth dir: its settings file (when ``settings`` is
+    (``mouth status``, ``mouth barge``). ``device`` (a name or ``call:N``)
+    picks the scopes the flow and the override are read from, the call's first,
+    then the device's, then the host's (`scopes.chain`); every value names the
+    scope that answered in ``<name>_scope``: ``line``, ``call``, ``device``,
+    ``host``, ``setting`` or ``default``. ``d`` is the mouth dir: its settings file (when ``settings`` is
     None) and its override; with no ``d`` the override is the live mouth
     dir's. ``now`` (epoch seconds) is when the override is read. Never raises:
     a value that cannot be read is as if unset. ``ignore`` is a frozenset (not
-    JSON); every other value is."""
-    from . import bargeswitch
+    JSON); every other value is. ``live_calls`` (a set of ``call:N``; None: all live)
+    skips a call scope whose call is gone. ``route`` (``headphones``/``speaker``) is a
+    call's route, else the bot's probe says (`output._look_full`; only for a ``call:N``
+    device and only when mouth.json holds route values): ``devices.<who>.routes.<route>``
+    sits after the override and before the device's standing values, scope ``route``."""
+    from . import bargeswitch, flowswitch
     from .paths import mouth_dir
 
     if settings is None and d is not None:
         from . import voices
         settings = voices.settings(d)
     s = _settings(settings)
-    ov = bargeswitch.state(mouth_dir() if d is None else d, now) or {}
+    md = mouth_dir() if d is None else d
+    ov, ov_scope = bargeswitch.state_for(md, device, now, live_calls=live_calls)
+    ov = ov or {}
     out: dict = {}
     n, given = line_barge_words(item)
     env_n = _env_words()
     user_n = _setting_num(s, "barge_words", 1, whole=True)
+    from . import standing
+    stand = standing.device_values(device, s)    # mouth.json devices.<device>
+    stand_n = line_barge_words({"barge_words": stand["barge_words"]}) if "barge_words" in stand else (None, False)
+    rstand: dict = {}
+    if device and str(device).startswith("call:") and standing.has_routes(s):
+        try:
+            live, routes = _routes_probe()
+            if route:       # a what-if: who is the live call's, routes or not
+                cid = device.split(":", 1)[1].strip()
+                who = next((w for c, w, _ in live if str(c) == cid), None)
+                rt = route
+            else:
+                who, rt = routes.get(device, (None, None))
+            rstand = standing.route_values(who, rt, s) if who and rt else {}
+        except Exception:  # noqa: BLE001 - a probe that fails is no route
+            rstand = {}
+    rstand_n = line_barge_words({"barge_words": rstand["barge_words"]}) if "barge_words" in rstand else (None, False)
+    flowing, flow_scope = flowswitch.on_for(md, device, now, live_calls=live_calls)   # `mouth flow on`
     if given:
-        out.update(words=n, words_from="model", words_by="argument")
+        out.update(words=n, words_from="model", words_by="argument", words_scope="line")
+    elif flowing:     # no cut on a word count; a stop ask still cuts (need_of)
+        out.update(words=None, words_from="model", words_by=flowswitch.BY, words_scope=flow_scope)
     elif "words" in ov:
         on, _ = line_barge_words({"barge_words": ov["words"]})
-        out.update(words=on, words_from="model", words_by="override")
+        out.update(words=on, words_from="model", words_by="override", words_scope=ov_scope)
+    elif rstand_n[1]:
+        out.update(words=rstand_n[0], words_from="user", words_by="setting", words_scope="route")
+    elif stand_n[1]:
+        out.update(words=stand_n[0], words_from="user", words_by="setting", words_scope="device")
     elif user_n is not None:
-        out.update(words=int(user_n), words_from="user", words_by="setting")
+        out.update(words=int(user_n), words_from="user", words_by="setting", words_scope="setting")
     elif env_n is not None:
-        out.update(words=env_n, words_from="default", words_by="env")
+        out.update(words=env_n, words_from="default", words_by="env", words_scope="default")
     else:
-        out.update(words=BARGE_WORDS, words_from="default", words_by="builtin")
+        out.update(words=BARGE_WORDS, words_from="default", words_by="builtin", words_scope="default")
     partials = ears_partials()      # the recover built-in goes by it
     out["partials"] = partials
     for key, name, builtin, lo, hi, whole in (
@@ -1128,17 +1345,27 @@ def barge_policy(device: Optional[str] = None, item: Optional[dict] = None,
             ("barge_duck_recover_s", "recover", barge_duck_recover_default(partials), 0, None, False),
             ("barge_duck_max_s", "duck_max", BARGE_DUCK_MAX_S, 0, None, False)):
         vk = name if name == "duck_level" else name + "_s"
-        if vk in ov:    # the override's duck level and cap (`mouth barge --duck`, `--duck-max`)
-            v, frm, by = (int(ov[vk]) if whole else float(ov[vk])), "model", "override"
+        if flowing and vk == "duck_level":    # flow on: the line never dips under the voice
+            v, frm, by, sc = 100, "model", flowswitch.BY, flow_scope
+        elif vk in ov:    # the override's duck level and cap (`mouth barge --duck`, `--duck-max`)
+            v, frm, by, sc = (int(ov[vk]) if whole else float(ov[vk])), "model", "override", ov_scope
+        elif _setting_num(rstand, key, lo, hi, whole) is not None:    # a standing route value
+            sv = _setting_num(rstand, key, lo, hi, whole)
+            v, frm, by, sc = (int(sv) if whole else float(sv)), "user", "setting", "route"
+        elif _setting_num(stand, key, lo, hi, whole) is not None:    # a standing device value
+            sv = _setting_num(stand, key, lo, hi, whole)
+            v, frm, by, sc = (int(sv) if whole else float(sv)), "user", "setting", "device"
         else:
             v, frm, by = _layer_num(s, key, builtin, lo, hi, whole)
-        out.update({vk: v, name + "_from": frm, name + "_by": by})
+            sc = "setting" if by == "setting" else "default"
+        out.update({vk: v, name + "_from": frm, name + "_by": by, name + "_scope": sc})
     ignore, src = barge_ignore_words(s)
     added = list(ov.get("ignore") or ())     # a union, so a backchannel can never be made to count
     out.update(ignore=ignore | frozenset(added) if added else ignore,
                ignore_from="user" if src == "setting" else "default",
                ignore_by="setting" if src == "setting" else "builtin",
-               ignore_added=added, ignore_added_by="override" if added else None)
+               ignore_added=added, ignore_added_by="override" if added else None,
+               ignore_added_scope=ov_scope if added else None)
     out["warnings"] = barge_warnings()
     return out
 
@@ -1153,22 +1380,60 @@ def need_of(policy: dict):
     return math.inf if w is None else w
 
 
-def barge_status(d: Optional[Path] = None, now: Optional[float] = None) -> dict:
-    """``mouth status``'s ``barge`` key: the host's
-    `barge_policy`, every value with its ``from`` and ``by``, JSON-safe (the
+def barge_status(d: Optional[Path] = None, now: Optional[float] = None,
+                 device: Optional[str] = None, live_calls=None, route: Optional[str] = None) -> dict:
+    """``mouth status``'s ``barge`` key: the policy for ``device`` (None: the host's;
+    `barge_policy`), every value with its ``from``, ``by`` and ``scope``, JSON-safe (the
     ignore set itself is left out; ``ignore_from`` names the list), and the
-    ``override`` (``mouth barge``, `bargeswitch.shown`: its values, ``until``
-    and ``remaining_s``, ``by``; None when there is none), and ``barge_in``,
-    who may cut in each place (`barge_in_shown`). ``mouth barge``
-    with no argument prints the same."""
-    from . import bargeswitch
+    ``override`` (``mouth barge``, `bargeswitch.shown` at the scope that answered, the
+    host's when none did; None when there is none; ``live_calls`` hides a call
+    whose call is gone), and ``barge_in``, who may cut in each place
+    (`barge_in_shown`). ``mouth barge`` with no argument prints the same."""
+    from . import bargeswitch, flowswitch, scopes
     from .paths import mouth_dir
 
-    out = {k: v for k, v in barge_policy(d=d, now=now).items() if k != "ignore"}
-    out["override"] = bargeswitch.shown(mouth_dir() if d is None else d, now)
+    md = mouth_dir() if d is None else d
+    out = {k: v for k, v in barge_policy(device, d=d, now=now, live_calls=live_calls, route=route).items() if k != "ignore"}
+    keys = dict(scopes.chain(device))
+    _, sc = bargeswitch.state_for(md, device, now, live_calls=live_calls)
+    out["override"] = bargeswitch.shown(md, now, scope=sc or "host", key=keys.get(sc),
+                                        live_calls=live_calls)
+    if flowswitch.on_for(md, device, now, live_calls=live_calls)[0]:   # over the override while it is on
+        out["flow"] = flowswitch.shown_for(md, device, now, live_calls=live_calls)
     from . import voices
     out["barge_in"] = barge_in_shown(voices.settings(d) if d is not None else None)
     return out
+
+
+def barge_current(d: Optional[Path] = None, now: Optional[float] = None,
+                  output_name: Optional[str] = None) -> dict:
+    """``mouth status``'s ``barge.current``: whether the user's words cut a line
+    on the current output. ``output_name`` None asks
+    ``coreaudio.default_output_name()``. ``gate`` is `barge_device`; ``words``
+    and ``words_scope`` come from `barge_policy` for that output; ``can_cut``
+    is the gate and a word count together; ``why`` says it in a sentence."""
+    if output_name is None:
+        from . import coreaudio
+        try:
+            output_name = coreaudio.default_output_name()
+        except Exception:
+            output_name = None
+    name = output_name
+    if not name:
+        return {"output": None, "gate": False, "words": None, "words_scope": "default",
+                "can_cut": False, "why": "no current output"}
+    from .paths import mouth_dir
+    gate = bool(barge_device(name, d=d or mouth_dir(), now=now))
+    p = barge_policy(name, d=d, now=now)
+    words, scope = p.get("words"), p.get("words_scope")
+    if not gate:
+        why = f"no cut on {name}: the output is not a barge device"
+    elif words is None:
+        why = f"no cut on {name}: barge-in off by {scope}"
+    else:
+        why = f"{words} words cut a line on {name} ({scope})"
+    return {"output": name, "gate": gate, "words": words, "words_scope": scope,
+            "can_cut": gate and words is not None, "why": why}
 
 
 def barge_warnings(env: Optional[dict] = None) -> list:
@@ -1323,10 +1588,48 @@ def _partials_since(since_t: float, directory: Optional[Path] = None,
     return out
 
 
+# -- our own words, back on a call ---------------------------------------------
+# A phone on its loudspeaker, or in a car, sends our line back, and a word the
+# recogniser mishears there is a new word: two of those cut the line. How many of
+# the line's OWN words came back tells echo from the user. Replayed over 8,657 call
+# lines: three or more came back on 20 of 33 lines on two calls in a car, and on 28
+# of the 8,624 others.
+ECHO_OWN = 3       # content words of ours heard back over one line: the call echoes
+ECHO_LINES = 3     # and it is held to echo for this many lines more
+_CAME_BACK: dict = {}   # call -> did ECHO_OWN words come back, for its last ECHO_LINES lines
+
+
+def is_call(device: Optional[str]) -> bool:
+    return str(device or "") == "call" or str(device or "").startswith("call:")
+
+
+def spoken(text: str, played_s: float, est_dur_s: float) -> str:
+    """The part of a line already played, and half a second more: all that can have come back."""
+    if not est_dur_s or est_dur_s <= 0:
+        return text
+    return text[:int(len(text) * min(1.0, max(0.0, played_s + 0.5) / est_dur_s))]
+
+
+def echo_line(device: Optional[str], own: int) -> None:
+    """A line into a call ended, and ``own`` of its content words had come back."""
+    if not is_call(device):
+        return
+    was = _CAME_BACK.pop(str(device), ())
+    _CAME_BACK[str(device)] = (*was, own >= ECHO_OWN)[-ECHO_LINES:]
+    while len(_CAME_BACK) > 16:          # the calls of long ago
+        _CAME_BACK.pop(next(iter(_CAME_BACK)))
+
+
+def call_echoes(device: Optional[str]) -> bool:
+    """Whether our words came back over one of this call's last ECHO_LINES lines."""
+    return any(_CAME_BACK.get(str(device), ()))
+
+
 def barge(since_t: float, line_text: str, directory: Optional[Path] = None,
           now: Optional[float] = None, sources: tuple = MIC,
           words: Optional[int] = None, who: Optional[frozenset] = None,
-          ignore: Optional[frozenset] = None, trace: Optional[list] = None) -> Optional[dict]:
+          ignore: Optional[frozenset] = None, trace: Optional[list] = None,
+          said: Optional[str] = None, echoes: bool = False, own: Optional[set] = None) -> Optional[dict]:
     """The user's words since ``since_t`` (the line's first frame) that ask for the
     floor, or None. Echo partials are ignored, and so, when ``who`` names
     people (`barge_in`), are partials the side-car named as anyone else; then
@@ -1340,6 +1643,16 @@ def barge(since_t: float, line_text: str, directory: Optional[Path] = None,
     Only partials the user said after ``since_t`` and the recogniser delivered in
     time count (`_partials_since`); the rest are skipped ``stale``.
 
+    ``said`` is for a line into a call: the part of it already played (`spoken`).
+    Its content words heard back are counted, and while they are ECHO_OWN or more
+    and the user's new ones no more than they are, the words cut nothing: it is the
+    line, misheard. With ``echoes`` (`call_echoes`: a line before this one came
+    back) new words cut nothing at all. A stop ask still cuts, unless as many of our
+    words are coming back and it is one of them, or one letter from it ("old", heard
+    "hold"): a user who says one word of the line keeps their "stop".
+    ``own``, a set, is cleared on entry and gets those words. Without ``said``
+    nothing changes.
+
     ``trace``, a list, is cleared on entry and gets one entry per partial
     weighed in this poll (`_weighed`; a ``stale`` one also carries its
     ``lag_s``): what was dropped and why, what counted,
@@ -1347,6 +1660,9 @@ def barge(since_t: float, line_text: str, directory: Optional[Path] = None,
     empty. It never changes what is returned."""
     if trace is not None:
         trace.clear()
+    own = set() if own is None else own
+    own.clear()
+    ours = {w for w in _words(said or "") if w not in STOP_WORDS}
     ignored = STOP_WORDS if ignore is None else ignore
     if not barge_on():
         return None
@@ -1388,6 +1704,7 @@ def barge(since_t: float, line_text: str, directory: Optional[Path] = None,
             if trace is not None:
                 trace.append({**_weighed(p, text, need, len(novel), skip="stale"), "lag_s": stale_lag})
             continue
+        own |= {w for w in _words(text) if w not in STOP_WORDS and _in_line(w, ours)}
         if is_echo(text, line_text):
             if trace is not None:
                 trace.append(_weighed(p, text, need, len(novel), skip="echo"))
@@ -1406,7 +1723,10 @@ def barge(since_t: float, line_text: str, directory: Optional[Path] = None,
                     trace.append(_weighed(p, text, need, len(novel), skip="speaker", speaker=name))
                 continue                             # named, and not one who may cut
         words = _words(text)
-        if STOP_ASKS & set(words):
+        asks = STOP_ASKS & set(words)
+        if asks and (echoes or len(own - asks) >= ECHO_OWN):    # we are coming back: is the ask one of ours?
+            asks = {w for w in asks if not _in_line(w, ours & have)}
+        if asks:
             if trace is not None:
                 trace.append(_weighed(p, text, need, len(novel), speaker=name, ignored=ignored,
                                       have=have, novel=novel, verdict="stop-ask"))
@@ -1417,9 +1737,12 @@ def barge(since_t: float, line_text: str, directory: Optional[Path] = None,
             trace.append(_weighed(p, text, need, len(novel), speaker=name, ignored=ignored, have=have))
             last_entry = trace[-1]
     got = last if len(novel) >= need else None
+    echo = got is not None and (echoes or len(own) >= ECHO_OWN and len(novel) <= len(own))
     if got is not None and last_entry is not None:
-        last_entry["verdict"] = "cut"
-    return got
+        last_entry["verdict"] = "echo" if echo else "cut"
+        if echo:
+            last_entry["own"] = sorted(own)
+    return None if echo else got
 
 
 def _weighed(p: dict, text: str, need: int, count: int, skip: Optional[str] = None,
@@ -1429,7 +1752,8 @@ def _weighed(p: dict, text: str, need: int, count: int, skip: Optional[str] = No
     or how its words split (``dropped`` by reason, in the partial's word order:
     ``ignored`` before ``own``, as `barge` tests them; the rest ``counted``),
     the running ``count`` against ``need``, and the ``verdict`` (``wait``,
-    ``cut`` or ``stop-ask``). With ``novel`` (a stop-ask, which returns before
+    ``cut``, ``stop-ask``, or ``echo``: enough words, held to be our own line
+    misheard, with the words of ours that came back in ``own``). With ``novel`` (a stop-ask, which returns before
     counting) the count includes this partial's words. Builds a dict, no I/O."""
     words = _words(text)
     entry: dict = {"seq": p.get("seq"), "ts": p.get("ts"), "text": text}

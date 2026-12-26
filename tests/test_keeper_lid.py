@@ -23,6 +23,8 @@ import subprocess
 from datetime import date, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from tests._anchor import ANCHOR_SUMMER
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -325,7 +327,7 @@ def _fake_ioreg(tmp: Path, body: str) -> dict:
     f = bin_ / "ioreg"
     f.write_text("#!/bin/sh\ncat <<'EOF'\n" + body + "EOF\n")
     f.chmod(0o755)
-    return {"PATH": f"{bin_}:{os.environ['PATH']}"}
+    return {"EARS_IOREG": str(f)}   # the keeper calls ioreg by its full path (EARS-572), not off PATH
 
 
 IOREG = '''+-o AppleARMPE  <class AppleARMPE, id 0x100000213, registered, matched, active, busy 0 (5 ms), retain 46>
@@ -356,6 +358,73 @@ def test_a_desktop_has_no_clamshell_key_and_is_unknown(tmp_path):
     script = "\n".join(["note() { :; }", _region("deaf"), _region("lid"), "lid_look; echo $lid_now"])
     out = subprocess.run(["bash", "-c", "set -uo pipefail\n" + script], env=e, capture_output=True, text=True, timeout=30)
     assert out.stdout.strip() == "unknown"
+
+
+# -- EARS-572: ioreg by its full path; a probe that cannot run is `failed`, never a desktop -------
+
+def _lid_look(env: dict, n: int = 1) -> subprocess.CompletedProcess:
+    """The lid region alone in ENV and nothing else (env -i): lid_look N times, LID_EVERY apart."""
+    looks = "".join(f"EARS_NOW={1000 + 5 * i} lid_look; " for i in range(n))
+    script = "\n".join(['note() { echo "NOTE $*"; }', _region("deaf"), _region("lid"),
+                        looks + 'echo "STATE $lid_now"'])
+    return subprocess.run(["/bin/bash", "-c", "set -uo pipefail\n" + script], env=env,
+                          capture_output=True, text=True, timeout=30)
+
+
+def _launchd_path() -> str:
+    """The PATH ears.services writes into the keeper's plist, and with no sbin in it whatever
+    that PATH becomes: the keeper ran 41 days with no /usr/sbin, where ioreg lives."""
+    from ears import services
+    return ":".join(d for d in services._service_path().split(":") if not d.endswith("sbin"))
+
+
+@pytest.mark.skipif(not Path("/usr/sbin/ioreg").exists(), reason="no /usr/sbin/ioreg: not a Mac")
+def test_the_real_probe_sees_the_lid_under_the_keepers_launchd_PATH(tmp_path):
+    """EARS-572: a bare `ioreg` was not found under the keeper's launchd PATH, its error
+    went to /dev/null, and a shut lid read `unknown`, a desktop, so the keeper put the room
+    capture on a dead built-in mic. The keeper's probe, in that PATH alone, must agree with
+    ioreg's own answer."""
+    own = subprocess.run(["/usr/sbin/ioreg", "-r", "-k", "AppleClamshellState", "-d", "1"],
+                         capture_output=True, text=True, timeout=30).stdout
+    m = re.search(r'"AppleClamshellState" = (Yes|No)', own)
+    if not m:
+        pytest.skip("no clamshell: a desktop Mac")
+    out = _lid_look({"PATH": _launchd_path(), "HOME": str(tmp_path)})
+    want = "closed" if m.group(1) == "Yes" else "open"
+    assert f"STATE {want}" in out.stdout, (out.stdout, out.stderr)
+    assert "lid probe failed" not in out.stdout
+
+
+def test_a_probe_that_cannot_run_is_failed_and_says_so_once(tmp_path):
+    """Not a desktop: `failed`, one loud note with the reason, not repeated while it lasts."""
+    gone = tmp_path / "no-such-ioreg"
+    out = _lid_look({"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "EARS_IOREG": str(gone)}, n=3)
+    assert "STATE failed" in out.stdout and "unknown" not in out.stdout, out.stdout
+    failed = [ln for ln in out.stdout.splitlines() if ln.startswith("NOTE lid probe failed: ")]
+    assert len(failed) == 1, out.stdout
+    assert str(gone) in failed[0] and "exit 127" in failed[0] and "the lid guard is off" in failed[0]
+    assert out.stdout.count("NOTE lid: ? -> failed") == 1
+
+
+def test_an_ioreg_that_errors_is_failed(tmp_path):
+    f = tmp_path / "ioreg"
+    f.write_text("#!/bin/sh\necho 'ioreg: denied' >&2\nexit 3\n")
+    f.chmod(0o755)
+    out = _lid_look({"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "EARS_IOREG": str(f)})
+    assert "STATE failed" in out.stdout and "exit 3: ioreg: denied" in out.stdout, out.stdout
+
+
+def test_a_failed_probe_holds_nothing(tmp_path):
+    """`failed` does not know the lid: no lid hold, the capture starts, and the zeros region is
+    left to report a deaf built-in mic, as it did on 26 Nov."""
+    out = _bash('lid failed; step 0 "$AIR" "$AIR"', tmp_path)
+    assert _lines(out, "START") == [AIR] and "DEAF" not in out, out
+    assert "NOTE lid probe failed: " in out and "NOTE lid: ? -> failed" in out
+
+
+def test_the_probe_recovers_from_failed(tmp_path):
+    out = _bash('lid failed; step 0 "$AIR" "$AIR"; lid closed; step 5 "$AIR" "$AIR"', tmp_path)
+    assert "NOTE lid: failed -> closed" in out and "DEAF, lid shut" in out, out
 
 
 # -- the lid wins over zeros (do-006's hook), and the precedence -----------------------------

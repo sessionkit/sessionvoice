@@ -37,13 +37,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import scopes
 from . import voices as _voices
 
 DUCK_JSON = "duck.json"
 #: The order, said once: the schema text and ``mouth duck --help``
 #: carry this exact line, and a test holds them to it.
-PRECEDENCE = ("per-call --duck/--no-duck > the mouth duck override > the music_duck "
-              "cascade (session > seat > agent > settings) > built-in on")
+PRECEDENCE = ("per-call --duck/--no-duck > mouth flow on (call > device > host) > the mouth duck override "
+              "(call > device > host) > standing device values (mouth.json devices) > the music_duck cascade (session > seat > agent > settings) > built-in on")
 #: An override with no ``--for`` lasts an hour.
 OVERRIDE_DEFAULT_S = 3600.0
 
@@ -54,8 +55,8 @@ _CACHE: dict = {}
 _CACHE_LOCK = threading.Lock()
 
 
-def path(d: Path) -> Path:
-    return Path(d) / DUCK_JSON
+def path(d: Path, scope: str = "host", key: Optional[str] = None) -> Path:
+    return scopes.path_for(d, DUCK_JSON, scope, key)
 
 
 def _now(now: Optional[float]) -> float:
@@ -68,16 +69,18 @@ def _valid(rec) -> Optional[dict]:
         return None
     for k in ("until", "set_t"):
         v = rec.get(k)
+        if k == "until" and v is None and "until" in rec and rec.get("scope") == "call":
+            continue
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             return None
     return rec
 
 
-def read(d: Path) -> Optional[dict]:
+def read(d: Path, *, scope: str = "host", key: Optional[str] = None) -> Optional[dict]:
     """The override as written, expired or not; None if there is none or it is
     unreadable. Re-read only when the file changes (``decide`` runs every bed
     poll): one ``stat`` otherwise."""
-    p = path(d)
+    p = path(d, scope, key)
     try:
         st = os.stat(p)
     except OSError:
@@ -98,43 +101,56 @@ def read(d: Path) -> Optional[dict]:
     return rec
 
 
-def state(d: Path, now: Optional[float] = None) -> Optional[dict]:
+def state(d: Path, now: Optional[float] = None, *, scope: str = "host", key: Optional[str] = None) -> Optional[dict]:
     """The LIVE override at ``now``: ``{"on", "until", "set_t", ...}``, or None
     when there is none or it has expired (``now >= until``)."""
-    rec = read(d)
-    if rec is None or _now(now) >= rec["until"]:
+    rec = read(d, scope=scope, key=key)
+    if rec is None or (rec["until"] is not None and _now(now) >= rec["until"]):
         return None
     return rec
 
 
+def state_for(d: Path, device: Optional[str], now: Optional[float] = None, *,
+              live_calls=None) -> tuple[Optional[dict], Optional[str]]:
+    """The first LIVE override down ``scopes.chain(device)``: ``(record, scope)``, or ``(None, None)``."""
+    for scope, key in scopes.chain(device):
+        if scope == "call" and live_calls is not None and key not in live_calls:
+            continue    # the call is gone: its record no longer answers
+        rec = state(d, now, scope=scope, key=key)
+        if rec is not None:
+            return rec, scope
+    return None, None
+
+
 def set(d: Path, *, on: bool, for_s: Optional[float] = None, now: Optional[float] = None,
-        by: Optional[str] = None) -> dict:  # noqa: A001 - the verb's own name
+        by: Optional[str] = None, scope: str = "host", key: Optional[str] = None) -> dict:  # noqa: A001 - the verb's own name
     """Write an override: ducking ``on`` (or off) for ``for_s`` seconds, else
     :data:`OVERRIDE_DEFAULT_S`. Replaces any override. Returns what it wrote.
     ValueError for a bad ``on`` or ``for_s``, before anything is written."""
     if not isinstance(on, bool):
         raise ValueError("duckswitch: on is true or false")
+    p = path(d, scope, key)   # ValueError for a bad scope or key, before a write
+    until_call = scope == "call" and for_s is None
     if for_s is None:
         for_s = OVERRIDE_DEFAULT_S
     if isinstance(for_s, bool) or not isinstance(for_s, (int, float)) or not math.isfinite(for_s) \
             or for_s <= 0:
         raise ValueError("duckswitch: for_s is a number of seconds above 0")
     t = _now(now)
-    rec = {"on": on, "set_t": t, "until": t + float(for_s)}
+    rec = {"on": on, "set_t": t, "until": None if until_call else t + float(for_s)}
+    if scope != "host":
+        rec.update(scope=scope, key=key)
     if by:
         rec["by"] = str(by)
-    d = Path(d)
-    d.mkdir(parents=True, exist_ok=True)
-    tmp = d / f".{DUCK_JSON}.{os.getpid()}.{threading.get_ident()}.part"
-    tmp.write_text(json.dumps(rec))
-    tmp.rename(path(d))
+    scopes.write_json(p, rec)
+    scopes.prune_calls(Path(d), DUCK_JSON, t)
     return rec
 
 
-def reset(d: Path) -> bool:
+def reset(d: Path, *, scope: str = "host", key: Optional[str] = None) -> bool:
     """Drop the override: the cascade answers again at once. True if there was a file."""
     try:
-        path(d).unlink()
+        path(d, scope, key).unlink()
     except FileNotFoundError:
         return False
     return True
@@ -159,7 +175,33 @@ def _local(t: float) -> str:
     return datetime.fromtimestamp(t).astimezone().isoformat(timespec="seconds")
 
 
-def readout(d: Path, now: Optional[float] = None, *, cascaded: Optional[dict] = None) -> dict:
+def shown(d: Path, now: Optional[float] = None, *, scope: str = "host", key: Optional[str] = None,
+          live_calls=None) -> Optional[dict]:
+    """The override as ``readout``'s ``override`` shows it, or None when there is
+    no file (or its call is gone: ``live_calls`` is given and lacks ``key``). A read
+    never deletes a file."""
+    if scope == "call" and live_calls is not None and key not in live_calls:
+        return None
+    rec = read(d, scope=scope, key=key)
+    if rec is None:
+        return None
+    t = _now(now)
+    ov: dict = {"on": rec["on"]}
+    if scope != "host":
+        ov.update(scope=scope, key=key)
+    if rec["until"] is None:
+        ov["until_call_ends"] = True
+    elif t < rec["until"]:
+        ov.update(until=_local(rec["until"]), remaining_s=math.ceil(rec["until"] - t))
+    else:
+        ov["expired_at"] = _local(rec["until"])
+    if rec.get("by"):
+        ov["by"] = rec["by"]
+    return ov
+
+
+def readout(d: Path, now: Optional[float] = None, *, cascaded: Optional[dict] = None,
+            device: Optional[str] = None, live_calls=None) -> dict:
     """``mouth duck`` with no arguments: what a duck does
     now and why, the override and the time it has left, and the setting under it.
 
@@ -167,42 +209,55 @@ def readout(d: Path, now: Optional[float] = None, *, cascaded: Optional[dict] = 
     a played file's own ``--duck``/``--no-duck`` still beats it, and the caller
     shows those per bed). ``override`` is None when there is none, has
     ``until`` and ``remaining_s`` while it is live, and ``expired_at`` once it
-    has run out (the file is left in place until the next off/on/reset)."""
+    has run out (the file is left in place until the next off/on/reset). With a
+    ``device`` (a name or ``call:N``) the scope that answered is read, and named
+    in ``scope`` (None when none did); ``live_calls`` hides a call record whose call is gone."""
     t = _now(now)
-    on, by = decide(None, d, now=t, cascaded=cascaded)
+    on, by = decide(None, d, now=t, cascaded=cascaded, device=device, live_calls=live_calls)
     host = _voices.duck_setting(cascaded=cascaded, d=d)
+    from . import flowswitch
     out = {"effective": on, "by": by, "override": None,
            "setting": {"on": host["on"], "from": host["from"]}}
-    rec = read(d)
-    if rec is not None:
-        ov: dict = {"on": rec["on"]}
-        if t < rec["until"]:
-            ov.update(until=_local(rec["until"]), remaining_s=math.ceil(rec["until"] - t))
-        else:
-            ov["expired_at"] = _local(rec["until"])
-        if rec.get("by"):
-            ov["by"] = rec["by"]
-        out["override"] = ov
+    if flowswitch.on_for(d, device, t, live_calls=live_calls)[0]:   # `mouth flow on` is over the override while it is on
+        out["flow"] = flowswitch.shown_for(d, device, t, live_calls=live_calls)
+    live, scope = state_for(d, device, t, live_calls=live_calls)
+    out["scope"] = scope
+    if scope is not None:
+        key = dict(scopes.chain(device))[scope]
+    else:
+        scope, key = "host", None
+    out["override"] = shown(d, t, scope=scope, key=key, live_calls=live_calls)
     return out
 
 
 def decide(item: Optional[dict], d: Path, now: Optional[float] = None, *,
-           cascaded: Optional[dict] = None) -> tuple[bool, str]:
+           cascaded: Optional[dict] = None, device: Optional[str] = None,
+           live_calls=None) -> tuple[bool, str]:
     """Dip or not, and why: ``(on, by)``.
 
-    ``by`` is ``"argument"``, ``"override"``, or the cascade layer the item's
+    ``by`` is ``"argument"``, ``"flow"`` (``mouth flow on``: no dip), ``"override"``, or the
+    cascade layer the item's
     duck came from (``session``, ``seat``, ``agent``, ``settings``, ``builtin``).
     ``item`` is a played file's item (its stamped ``duck``); None (the DJ dip at
     a spoken line, which carries no duck of its own) reads the host's
-    ``music_duck`` instead, with ``cascaded`` above it if the caller has one."""
+    ``music_duck`` instead, with ``cascaded`` above it if the caller has one.
+    ``device`` (a name or ``call:N``) reads flow and the override down
+    ``scopes.chain``: call, device, host."""
     duck = item.get("duck") if isinstance(item, dict) else None
     if not isinstance(duck, dict):
         duck = None
     if duck is not None and duck.get("from") == "flag":
         return bool(duck.get("on", True)), "argument"
-    live = state(d, now)
+    from . import flowswitch
+    if flowswitch.on_for(d, device, now, live_calls=live_calls)[0]:   # flow on: the music never dips under a line
+        return False, flowswitch.BY
+    live, _ = state_for(d, device, now, live_calls=live_calls)
     if live is not None:
         return live["on"], "override"
+    from . import standing
+    sv = standing.device_values(device, _voices.settings(d)).get("music_duck") if device else None
+    if isinstance(sv, bool):    # the device's own standing choice, above the cascade
+        return sv, "device-setting"
     if duck is not None:
         return bool(duck.get("on", True)), str(duck.get("from") or "builtin")
     if item is not None:

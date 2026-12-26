@@ -11,6 +11,8 @@ Every server binds a FREE port picked by the kernel, never 8780, on 127.0.0.1
 (test_talk_token_gate's fixtures: HOME and VOICEMODE_BASE_DIR are a tmp dir)."""
 import socket, struct, time
 
+import pytest
+
 from talk import server
 from tests.talk_helpers import HANG_CEILING, recv_until
 from tests.test_talk_token_gate import req, room, talk  # noqa: F401  (fixtures)
@@ -28,6 +30,7 @@ def _keep_alive_then_reset(port):
     time.sleep(0.3)                    # the handler's thread meets the reset
 
 
+@pytest.mark.needs_localhost
 def test_a_reset_kept_alive_connection_logs_no_traceback(talk, capsys):
     port, _ = talk
     _keep_alive_then_reset(port)
@@ -38,6 +41,7 @@ def test_a_reset_kept_alive_connection_logs_no_traceback(talk, capsys):
     assert req(port, "/")[0] == 200                             # and talk answers the next one
 
 
+@pytest.mark.needs_localhost
 def test_any_other_exception_still_reaches_the_log(talk, capsys, monkeypatch):
     port, _ = talk
 

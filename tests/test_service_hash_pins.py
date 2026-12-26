@@ -23,7 +23,7 @@ from mouth.separator import separator_file
 REPO = Path(__file__).resolve().parents[1]
 # every shipped service lock, by name: a lock not listed here is checked by nothing below
 LOCKS = {"speakers": (services._speakers_file, 35), "speech": (services._speech_file, 111),
-         "separator": (separator_file, 32)}
+         "separator": (separator_file, 36)}
 LOADERS = ("speaker-sidecar2.py", "make-refs.py", "cluster-room.py")
 HASH = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 

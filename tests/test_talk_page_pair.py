@@ -204,7 +204,7 @@ class EventSource {
 EventSource.CLOSED = 2; EventSource.made = [];
 const store = {};
 const ctx = {
-  document: {getElementById: el, querySelector() { return null; }, querySelectorAll() { return []; },
+  document: {getElementById: el, documentElement: el("html"), querySelector() { return null; }, querySelectorAll() { return []; },
              createElement() { return el("x" + Math.random()); }, body: {scrollHeight: 0}},
   location, history, fetch, EventSource,
   localStorage: {getItem(k) { return store[k] || null; }, setItem(k, v) { store[k] = v; log.push(["localStorage", k, v]); }},

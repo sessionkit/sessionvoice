@@ -16,7 +16,8 @@ notice would have gone out as (rca-001 row 1i).
 
 It refuses what the real one refuses (exit 2, ``sent: no`` and a ``kind``): a
 subject that is not ASCII, could execute (a backtick, ``$(`` or a line break) or
-runs past 69 characters (``subject``); a ``--message-id`` not at
+runs past 69 characters (``subject``); a ``--header`` send writes itself
+(``header``); a ``--message-id`` not at
 ``$SESSIONMAIL_HOST`` (``message-id``); a recipient it cannot deliver to (``address``).
 
 - No ``$MOUTH_FAKE_MAIL_ROOT``: it writes nothing and exits 75 (EX_TEMPFAIL), so a
@@ -78,6 +79,15 @@ while rest:
         opts[flag].append(v) if flag == "--header" else opts.__setitem__(flag, v)
     else:
         refuse("usage", f"fake message: unknown flag {flag!r}")
+
+#: The headers send writes itself (sessionmail ``_send.py`` OWNED, OWNED_PREFIXES).
+OWNED = {"date", "from", "sender", "to", "cc", "bcc", "subject", "message-id", "in-reply-to",
+         "references", "supersedes", "mime-version", "received", "return-path", "x-machine",
+         "session-model", "x-original-subject"}
+for h in opts["--header"]:
+    name = h.partition(":")[0].strip()
+    if name.lower() in OWNED or name.lower().startswith(("content-", "x-session-")):
+        refuse("header", f"--header '{name}' is written by send itself")
 
 subject = opts.get("-s")
 if subject is None or opts.get("-f") != "-":

@@ -725,10 +725,11 @@ def _who(seqs: Iterable[int], names: dict[int, str]) -> str:
 
 
 class _Item:
-    __slots__ = ("text", "first", "last")
+    __slots__ = ("text", "first", "last", "partial")
 
-    def __init__(self, text: Optional[str], first: int, last: int):
+    def __init__(self, text: Optional[str], first: int, last: int, partial: bool = False):
         self.text, self.first, self.last = text, first, last  # text None = silent
+        self.partial = partial            # a preview of a line still being spoken
 
 
 def collapse(recs: list[_Rec], session: Optional[str] = None,
@@ -804,9 +805,18 @@ def collapse(recs: list[_Rec], session: Optional[str] = None,
         who = f" {who}" if who else ""
         items.append(_Item(
             f"[heard {_where(first)} {_hms(first)}{who} partial] {joined} …",
-            first["seq"], parts[-1]["seq"]))
+            first["seq"], parts[-1]["seq"], partial=True))
     items.sort(key=lambda it: it.last)
     return items
+
+
+#: What a cut preview of a line still being spoken says in place of a
+#: pointer: a pointer named the last partial's seq, one chunk of the line,
+#: and a seat that followed it read the log three times and searched mail
+#: twice for words that existed nowhere yet. It promises no carry: whether
+#: the finished line wakes a seat, rides along or sits in a count is that
+#: seat's pager rules, which the ears cannot know.
+STILL_SPEAKING = "still speaking; the whole line follows when they stop"
 
 
 def render(items: list[_Item], *, budget_tokens: int = DEFAULT_BUDGET_TOKENS,
@@ -842,8 +852,14 @@ def render(items: list[_Item], *, budget_tokens: int = DEFAULT_BUDGET_TOKENS,
         text = it.text
         if cost > limit:
             keep = max(limit * 4 - 80, 40)
-            text = (f"{text[:keep]} … (+{len(text) - keep} chars; whole line: "
-                    f"seq {it.last} in {file_name})")
+            if it.partial:
+                # The line is still being spoken: no whole line exists to
+                # point at (the last partial's seq holds one chunk), and the
+                # finished turn reaches the seat by itself.
+                text = f"{text[:keep]} … (+{len(text) - keep} chars; {STILL_SPEAKING})"
+            else:
+                text = (f"{text[:keep]} … (+{len(text) - keep} chars; whole line: "
+                        f"seq {it.last} in {file_name})")
             cost = estimate_tokens(text) + 1
         out.append(text)
         used += cost

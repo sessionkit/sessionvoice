@@ -150,12 +150,13 @@ class FakeBot:
     at a time: answers the probe and the line's header, then notes, per ``A``
     frame, when it arrived (monotonic) and its peak. As
     tests/mouth/test_mouth_call.py's ``FakeBot``; the bot's own mouth leg is
-    the real one. The socket lives in its own temp dir (an AF_UNIX path is short)."""
+    the real one. The socket lives in its own temp dir (an AF_UNIX path is short):
+    ``dir`` if given (a test passes its own short dir), else a fresh one in /tmp."""
 
     CALL = 315
 
-    def __init__(self) -> None:
-        self.dir = tempfile.mkdtemp(prefix="dl-", dir="/tmp")
+    def __init__(self, dir: str | None = None) -> None:
+        self.dir = dir or tempfile.mkdtemp(prefix="dl-", dir="/tmp")
         self.path = os.path.join(self.dir, "call-mouth.sock")
         self.frames: list = []                   # (monotonic rx, peak) of the live line
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

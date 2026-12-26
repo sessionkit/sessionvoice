@@ -142,13 +142,13 @@ def test_a_bot_that_takes_it_for_a_line_is_ended_done_never_cut(sbots):
 
 def test_no_call_live_is_device_absent(monkeypatch):
     monkeypatch.setenv("MOUTH_CALL_SOCKS", "/tmp/nope-nothing-here.sock")
-    with pytest.raises(output.DeviceAbsent, match="no call is live"):
+    with pytest.raises(output.DeviceAbsent, match="no call is open"):
         output.call_sound("call", tick(24000), 24000)
 
 
 def test_the_wrong_call_is_device_absent(sbots):
     sbots([5531])
-    with pytest.raises(output.DeviceAbsent, match="call 9 is not live"):
+    with pytest.raises(output.DeviceAbsent, match="call 9 is not open"):
         output.call_sound("call:9", tick(24000), 24000)
 
 

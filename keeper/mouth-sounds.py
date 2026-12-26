@@ -18,6 +18,7 @@ the cursor look; where kqueue is not there (or MOUTH_SOUNDS_WAIT=poll) it polls 
       drop     a real line (anyone's)          two falling notes, a droplet
       front    a line sent to the front        the droplet, higher
       canned   the auto-opener's canned line    one soft low note
+      (none)   a cue (`mouth cue`)               it is a sound itself: no droplet
   - MOUTH_SOUNDS_FIRED (mtime; default EARS_RUN/mid-turn.fired, EARS_RUN defaulting
     to ~/.cache/ears/run), touched by skills/ears/scripts/ears-mid-turn when it fires:
       bud      a mid-turn wake                  two rising notes
@@ -326,8 +327,10 @@ RANKS = {"now": -1.0, "next": 0.0}  # as the mouth's box.py ranks them; none = 5
 
 
 def mail_line(name):
-    """(utt, front) for a mail that landed in NEW. It may already have moved to cur/
-    (the player took it); then read it there. Unreadable: the name alone, not front."""
+    """(utt, front, cue) for a mail that landed in NEW. It may already have moved to cur/
+    (the player took it); then read it there. Unreadable: the name alone, not front.
+    CUE: the line is a cue (`mouth cue`, X-Mouth-Extra's "cue"), a ding of its own, so
+    no droplet plays over it."""
     for p in [NEW / name, *sorted((MAILDIR / "cur").glob(name + ":*"))]:
         try:
             with open(p, "rb") as f:
@@ -345,7 +348,12 @@ def mail_line(name):
     except ValueError:
         rank = 50.0
     front = rank < 50 or (h.get("Importance") or "").strip().lower() == "high"
-    return utt, front
+    try:
+        extra = json.loads(h.get("X-Mouth-Extra") or "{}")
+    except ValueError:
+        extra = {}
+    cue = isinstance(extra, dict) and bool(extra.get("cue"))
+    return utt, front, cue
 
 
 def listing(d, pattern):
@@ -547,8 +555,9 @@ while not STOP.exists():
     now_mail = listing(NEW, "*")
     now_mail = seen_mail if now_mail is None else now_mail
     for name in sorted(n for n in now_mail - seen_mail if not n.startswith(".")):
-        utt, front = mail_line(name)
-        landed(utt, front, "maildir")
+        utt, front, cue = mail_line(name)
+        if not cue:     # a cue is its own sound: no droplet over it
+            landed(utt, front, "maildir")
     seen_mail = now_mail
     try:
         m = FIRED.stat().st_mtime

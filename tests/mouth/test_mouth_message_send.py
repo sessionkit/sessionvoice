@@ -35,7 +35,8 @@ from mouth import notice
 from maildir_put import put
 from tests._anchor import ANCHOR
 from tests.mouth.test_mouth_notice import (  # noqa: F401 - env is the fixture
-    FAKE, HOST, absent, env, flags, mails, mkbox, rows, run_player, said, say, sends)
+    FAKE, HOST, absent, dropped_now, env, flags, mails, mkbox, rows, run_player, said, say,
+    sends)
 
 #: What a caller's shell carries that must never reach the send.
 CALLER = {
@@ -73,7 +74,7 @@ def test_a_player_never_signs_as_its_caller(env, monkeypatch):
     mkbox(env, "s-test")
     item = say("from the cli", device="airpods")
     run_player(env.d).join(5)
-    assert said(env.logs)[item["utt"]]["notice"] == f"sent s-test@{HOST}"
+    assert said(env.logs)[item["utt"]]["end"] == f"sent s-test@{HOST}"
     (sent,) = sends(env)
     _assert_the_mouth_seat(sent["env"])
     (m,) = mails(env, "s-test")
@@ -92,7 +93,7 @@ def test_a_spawned_process_never_signs_as_its_caller(env, tmp_path):
     p = subprocess.run([sys.executable, "-c", code], env=e, cwd=tmp_path, capture_output=True,
                        text=True, timeout=60, check=False)
     assert p.returncode == 0, p.stderr
-    assert p.stdout.strip() == f"sent ivy@{HOST}"
+    assert p.stdout.strip() == f"pending ivy@{HOST}"   # queued, sent before it left
     (sent,) = sends(env)
     _assert_the_mouth_seat(sent["env"])
 
@@ -136,7 +137,7 @@ def test_any_line_gets_a_subject_message_send_takes(env, text):
     body keeps the line as it was."""
     mkbox(env, "s-test")
     item = {"utt": "u1", "text": text, "session": "s-test"}
-    assert notice.dropped(item, CUT) == f"sent s-test@{HOST}"
+    assert dropped_now(item, CUT) == f"sent s-test@{HOST}"
     (m,) = mails(env, "s-test")
     s = str(m["Subject"])
     assert s.isascii() and "`" not in s and "$(" not in s and len(s) <= notice.SUBJECT_MAX, s
@@ -154,7 +155,7 @@ def test_the_id_host_is_pinned_whatever_the_caller_exported(env, monkeypatch):
     but its own. A caller's ``SESSIONMAIL_HOST`` would have refused every notice."""
     monkeypatch.setenv("SESSIONMAIL_HOST", "not-this-host")
     mkbox(env, "s-test")
-    assert notice.dropped({"utt": "u1", "text": "x", "session": "s-test"}, CUT) == \
+    assert dropped_now({"utt": "u1", "text": "x", "session": "s-test"}, CUT) == \
         f"sent s-test@{HOST}"
     (m,) = mails(env, "s-test")
     assert m["Message-ID"].endswith(f".mouth-notice@{HOST}>")
@@ -163,7 +164,7 @@ def test_the_id_host_is_pinned_whatever_the_caller_exported(env, monkeypatch):
 def test_a_refusal_is_a_failed_row_naming_its_kind(env, monkeypatch):
     monkeypatch.setattr(notice, "subject", lambda text, rec: "a `subject` that could execute")
     mkbox(env, "s-test")
-    out = notice.dropped({"utt": "u1", "text": "x", "session": "s-test"}, CUT)
+    out = dropped_now({"utt": "u1", "text": "x", "session": "s-test"}, CUT)
     assert out.startswith("failed: message send exit 2 kind subject: the subject could execute")
     assert mails(env, "s-test") == []
 
@@ -171,7 +172,7 @@ def test_a_refusal_is_a_failed_row_naming_its_kind(env, monkeypatch):
 def test_every_notice_says_it_is_automatic(env):
     """repro-001 R2: ``Auto-Submitted`` is set on every notice, as a header the send carries."""
     mkbox(env, "s-test")
-    notice.dropped({"utt": "u1", "text": "x", "session": "s-test"}, CUT)
+    dropped_now({"utt": "u1", "text": "x", "session": "s-test"}, CUT)
     (sent,) = sends(env)
     assert "Auto-Submitted: auto-generated" in sent["argv"]
     (m,) = mails(env, "s-test")

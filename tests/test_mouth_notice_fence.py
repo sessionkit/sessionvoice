@@ -19,8 +19,17 @@ def test_suite_default_sendmail_refuses(tmp_path):
     assert p.returncode == 75 and list(tmp_path.iterdir()) == []
 
 
-def test_a_notice_outside_the_mouth_fence_is_recorded_failed():
+def test_a_notice_outside_the_mouth_fence_is_recorded_failed(tmp_path):
+    import json
+
     from mouth import notice
 
-    item = {"utt": "u1", "text": "x", "notice_to": "ivy@" + notice._host()}
-    assert notice.dropped(item, {"reason": "error", "cut": True}) == "failed: message send exit 75"
+    # its heard rows in tmp: the send's own row is written where the line's are
+    item = {"utt": "u1", "text": "x", "notice_to": "ivy@" + notice._host(),
+            "log_dir": str(tmp_path)}
+    assert notice.dropped(item, {"reason": "error", "cut": True}) == \
+        "pending ivy@" + notice._host()
+    assert notice.drain(60)
+    (row,) = [json.loads(x) for f in tmp_path.glob("heard_*.jsonl")
+              for x in f.read_text().splitlines()]
+    assert row["event"] == "notice" and row["outcome"] == "failed: message send exit 75"

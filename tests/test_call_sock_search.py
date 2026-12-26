@@ -210,12 +210,12 @@ def test_a_bot_published_under_run_is_found_wherever_its_socket_is(tmp_path, hom
 
 
 def test_a_run_symlink_and_a_direct_hit_on_one_socket_count_once(home):
-    """wimo's private bot: its socket is found at ~/.wimo/phone/private (the guess) and
-    through run/wimo.private (phone's symlink to it). One leg, named by run/."""
-    ear = _touch(str(home / ".wimo" / "phone" / "private" / "call-ears.sock"))
-    mouth = _touch(str(home / ".wimo" / "phone" / "private" / "call-mouth.sock"))
-    run_ear = _link(ear, str(home.joinpath(*RUN) / "wimo.private" / "call-ears.sock"))
-    run_mouth = _link(mouth, str(home.joinpath(*RUN) / "wimo.private" / "call-mouth.sock"))
+    """wren's private bot: its socket is found at ~/.wren/phone/private (the guess) and
+    through run/wren.private (phone's symlink to it). One leg, named by run/."""
+    ear = _touch(str(home / ".wren" / "phone" / "private" / "call-ears.sock"))
+    mouth = _touch(str(home / ".wren" / "phone" / "private" / "call-mouth.sock"))
+    run_ear = _link(ear, str(home.joinpath(*RUN) / "wren.private" / "call-ears.sock"))
+    run_mouth = _link(mouth, str(home.joinpath(*RUN) / "wren.private" / "call-mouth.sock"))
     assert _all_ears() == [run_ear]
     assert output.call_socks() == [run_mouth]
     assert os.path.realpath(output.call_socks()[0]) == os.path.realpath(mouth)
@@ -229,13 +229,13 @@ def test_a_run_symlink_to_an_agents_delta_chat_bot_counts_once(home):
 
 
 def test_an_agents_own_phone_dir_and_its_profiles_are_found(home):
-    """The Doctor's bot at ~/.doc/phone and wimo's at ~/.wimo/phone/private (mba)."""
+    """One bot at ~/.doc/phone, another at ~/.wren/phone/private."""
     doc_ear = _touch(str(home / ".doc" / "phone" / "call-ears.sock"))
     doc_mouth = _touch(str(home / ".doc" / "phone" / "call-mouth.sock"))
-    wimo_ear = _touch(str(home / ".wimo" / "phone" / "private" / "call-ears.sock"))
-    wimo_mouth = _touch(str(home / ".wimo" / "phone" / "private" / "call-mouth.sock"))
-    assert _all_ears() == sorted([doc_ear, wimo_ear])
-    assert output.call_socks() == sorted([doc_mouth, wimo_mouth])
+    wren_ear = _touch(str(home / ".wren" / "phone" / "private" / "call-ears.sock"))
+    wren_mouth = _touch(str(home / ".wren" / "phone" / "private" / "call-mouth.sock"))
+    assert _all_ears() == sorted([doc_ear, wren_ear])
+    assert output.call_socks() == sorted([doc_mouth, wren_mouth])
 
 
 def test_an_unknown_dir_is_not_found(tmp_path, home):
@@ -265,12 +265,12 @@ def test_the_run_root_and_the_guess_come_after_the_known_roots(tmp_path, home, m
     """Order: phone root(s), $DC_ROOT, ~/.*/delta-chat, run/, then ~/.*/phone."""
     monkeypatch.setenv("DC_ROOT", str(tmp_path / "dc"))
     (home / ".ada" / "delta-chat").mkdir(parents=True)
-    (home / ".wimo" / "phone").mkdir(parents=True)
+    (home / ".wren" / "phone").mkdir(parents=True)
     (home / ".doc" / "phone").mkdir(parents=True)
     home.joinpath(*NEW).mkdir(parents=True)
     want = [str(home.joinpath(*NEW)), str(home / ".sessionphone"), str(tmp_path / "dc"),
             str(home / ".ada" / "delta-chat"), str(home.joinpath(*RUN)),
-            str(home / ".doc" / "phone"), str(home / ".wimo" / "phone")]
+            str(home / ".doc" / "phone"), str(home / ".wren" / "phone")]
     assert sources.bot_roots() == _keeper_roots().bot_roots() == want
 
 
@@ -327,11 +327,11 @@ def test_the_keeper_copy_of_the_rule_equals_sources(tmp_path, home, monkeypatch)
     monkeypatch.setenv("DC_ROOT", str(tmp_path / "dc"))
     _touch(str(tmp_path / "dc" / "call-ears.sock"))
     same()
-    _touch(str(home / ".wimo" / "phone" / "private" / "call-mouth.sock"))
+    _touch(str(home / ".wren" / "phone" / "private" / "call-mouth.sock"))
     _touch(str(home / ".doc" / "phone" / "call-ears.sock"))
     same()
-    _link(str(home / ".wimo" / "phone" / "private" / "call-mouth.sock"),
-          str(home.joinpath(*RUN) / "wimo.private" / "call-mouth.sock"))
+    _link(str(home / ".wren" / "phone" / "private" / "call-mouth.sock"),
+          str(home.joinpath(*RUN) / "wren.private" / "call-mouth.sock"))
     _link(str(_touch(str(tmp_path / "far" / "call-ears.sock"))),
           str(home.joinpath(*RUN) / "far" / "call-ears.sock"))
     same()
@@ -353,8 +353,8 @@ def test_the_mouth_finds_what_the_ears_bot_socks_find(tmp_path, home, monkeypatc
     _touch(str(home / ".sessionphone" / "call-mouth.sock"))
     _touch(str(home / ".alice" / "delta-chat" / "p" / "call-mouth.sock"))
     _touch(str(home / ".doc" / "phone" / "call-mouth.sock"))
-    wimo = _touch(str(home / ".wimo" / "phone" / "private" / "call-mouth.sock"))
-    _link(wimo, str(home.joinpath(*RUN) / "wimo.private" / "call-mouth.sock"))
+    wren = _touch(str(home / ".wren" / "phone" / "private" / "call-mouth.sock"))
+    _link(wren, str(home.joinpath(*RUN) / "wren.private" / "call-mouth.sock"))
     _link(_touch(str(tmp_path / "far" / "call-mouth.sock")),
           str(home.joinpath(*RUN) / "far" / "call-mouth.sock"))
     same()

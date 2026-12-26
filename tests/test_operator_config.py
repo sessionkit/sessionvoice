@@ -572,6 +572,29 @@ def test_main_bad_usage_still_exits_0(stub, args):
     assert "usage" in r.stderr
 
 
+@pytest.mark.parametrize("body, address, why", [
+    (f"printf '%s\\n' {shlex.quote(json.dumps(CONFIGURED))}", "theo@host1.example.ts.net", ""),
+    (f"printf '%s\\n' {shlex.quote(json.dumps(UNCONFIGURED))}", "", ""),
+    ("exit 2", "", "`session operator` exited 2"),
+    ("exec /bin/sleep 30", "", "`session operator` gave no answer in 2 s"),
+    ("printf 'junk\\n'", "", "`session operator` failed: JSONDecodeError"),
+    ("printf '[]\\n'", "", "`session operator` printed no JSON object"),
+])
+def test_main_notify_says_why_only_when_the_lookup_failed(stub, body, address, why):
+    """The keeper keeps an answer and asks again after a failure: it must tell them apart."""
+    s = stub(body=body)
+    r = _run_main(s.path.parent, "notify")
+    assert (r.returncode, r.stdout) == (0, f"{address}\n{why}\n")
+
+
+def test_main_notify_with_no_session_and_with_the_reader_off(stub, tmp_path):
+    empty = tmp_path / "e"
+    empty.mkdir()
+    assert _run_main(empty, "notify").stdout == "\nno `session` on PATH\n"
+    s = stub(CONFIGURED)
+    assert _run_main(s.path.parent, "notify", off=True).stdout == "\n\n"   # chosen, not failed
+
+
 def test_main_in_process(stub, capsys):
     stub(CONFIGURED)
     assert oc.main(["address"]) == 0

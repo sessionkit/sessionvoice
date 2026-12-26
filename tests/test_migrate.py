@@ -650,6 +650,7 @@ def test_m7_every_lock_site_under_the_root_is_named(mk):
         "src/mouth/notice.py": ["mouth/done/*.wait"],
         "src/mouth/player.py": ["mouth/done/*.wait", "mouth/player.lock"],
         "src/mouth/split.py": ["mouth/splits/*.lock"],
+        "src/mouth/record.py": ["mouth/record.lock"],
         "src/ears/wake.py": [],     # the wake file's lock, in the settings folder
         "src/ears/migrate.py": [],  # the run's own holds, on the files above
     }

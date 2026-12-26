@@ -70,7 +70,7 @@ up)
   echo "call-tap: mic passthrough $MIC -> $NEAR"
   sox -q -t coreaudio "$MIC" -t coreaudio "$NEAR" &
   SOX=$!; echo $SOX > "$RUN/sox.pid"
-  # Through runpy, NOT `-m ears.listen capture`: the ears-keeper pgreps
+  # Through runpy, NOT `-m ears.listen capture`: the ears-keeper takes any
   # '(ears|voice_mode)\.listen capture' for THE room capture and, following the
   # default input, touches the stop-file of one on another device (measured:
   # this capture stopped within a second). This one is not

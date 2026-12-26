@@ -11,17 +11,23 @@ and ``heartbeat`` it writes with two fields:
 - ``audio_ts``: the wall time of the END of the record's audio, an ISO string in
   the same format as ``ts``. It is ``wall0 + t1`` for a partial or turn,
   ``wall0 + at`` for a ``vad`` edge and ``wall0 + stream_s`` for a heartbeat.
-  ``wall0`` is the wall time of the capture's ``listen-started``.
+  ``wall0`` is the wall time of the capture's ``listen-started``, re-anchored to
+  the audio's arrival on a source that notes it (below).
 - ``lag_s``: the write's wall time minus ``audio_ts``, in seconds. A partial's is the
   recogniser's lag (plus the chunker's ~0.35 s quiet cut). A turn's also includes the
   detector's ``silence_s`` (2 s) wait for quiet after the last word, by construction, so
   a lag alarm reads partials and heartbeats, never turns.
 
-This is the MINIMAL clock: ``listen-started`` plus stream
-time. Audio the device dropped does not advance stream time, so after a drop
-``audio_ts`` reads EARLY and ``lag_s`` reads LARGE (toward stale, never toward
-fresh). The mic counts its drops on every heartbeat (``input_overflows``), so a
-lag figure taken after one can be distrusted.
+The minimal clock is ``listen-started`` plus stream time. Audio the device
+dropped, or delivered slower than real time, does not advance stream time, so on
+that clock ``audio_ts`` reads EARLY and ``lag_s`` reads LARGE after a loss, and
+past the 4 s barge-in bound every word reads stale. Nothing counted those losses
+in the field (``input_overflows`` read 0 throughout). So a source that notes when
+each frame ARRIVED (``arrived``: the mic's callback, a call's socket read) gets
+:class:`AudioClock`: the anchor follows the arrival whenever the two
+drift more than :data:`GAP_BOUND_S` apart, and each move is written as an
+``audio-gap`` event (:data:`GAP_EVENT`, its seconds in :data:`GAP_S`). A source
+without ``arrived`` keeps the minimal clock.
 
 Records without the fields (old ears, a non-real-time source, another writer)
 read as None here. A reader then falls back to what it did before.
@@ -184,3 +190,96 @@ class LagAlarm:
                 "text": f"recogniser caught up after {now - since:.0f} s (worst {worst:.1f} s behind)",
             }
         return None
+
+
+# -- the audio clock: stream time re-anchored to when the audio ARRIVED ---------------
+
+GAP_EVENT = "audio-gap"  # stream time and arrival time came apart past the bound: re-anchored
+GAP_S = "gap_s"          # the seconds that event moved the anchor (signed)
+# Above a live source's arrival jitter (a 30 ms block, give or take a callback),
+# far below the 2 s alarm and the 4 s barge-in bound, so after a re-anchor a stamp
+# is never more than this far from the time its audio arrived.
+GAP_BOUND_S = 0.25
+# How far back in stream time the re-anchors are kept. A record is stamped by the
+# anchor in force at ITS stream second, and the oldest one still written can be a
+# turn's re-decode (``DEFAULT_REDECODE_MAX_S``, 300 s) or a chunk queued on the STT.
+ANCHOR_KEEP_S = 600.0
+
+
+class AudioClock:
+    """When the audio at a stream second was spoken, re-anchored to when it ARRIVED.
+
+    The minimal clock is ``wall0 + stream_s``. Audio the source never delivers, or
+    delivers slower than real time, does not advance stream time, so that clock falls
+    behind and every ``audio_ts`` after it reads early. Nothing counts that loss on the
+    field's devices (``input_overflows`` read 0 through every incident), so this never
+    waits for a count. It reads the source's own arrival time for each frame (stamped
+    where the audio came in: the mic's callback, a call's socket read) and:
+
+    - on the FIRST frame, anchors to it silently: the time before it is the device
+      opening, not lost audio;
+    - whenever the arrival and the clock differ by more than ``bound_s``, re-anchors
+      to the arrival and returns the gap (:meth:`arrived`), which the capture writes as
+      an :data:`GAP_EVENT`. Positive is audio lost or late; negative is audio that
+      arrived sooner than the anchor allowed (a late block's burst catching up, or the
+      system clock stepping back).
+
+    Arrival is taken at the source, not when the frame loop gets to the frame, so a
+    frame loop that falls behind its audio is NOT re-anchored away: it still shows as
+    ``lag_s``.
+
+    Each re-anchor holds from its stream second on; a record is stamped by the anchor
+    in force where its audio ended (or, for a voice onset, began), so a partial cut
+    before a gap and written after it keeps its own time. Pure: no I/O, no clock.
+    """
+
+    def __init__(self, wall0: float, bound_s: float = GAP_BOUND_S, keep_s: float = ANCHOR_KEEP_S) -> None:
+        self.bound_s = float(bound_s)
+        self.keep_s = float(keep_s)
+        self._anchors: list[tuple[float, float]] = [(float("-inf"), float(wall0))]  # (from stream s, wall0)
+        self._first = True
+        self.total_gap_s = 0.0  # every re-anchor's gap, summed (signed)
+        self.gaps = 0
+
+    @property
+    def wall0(self) -> float:
+        """The anchor in force now: audio wall time = this + stream seconds."""
+        return self._anchors[-1][1]
+
+    def wall(self, stream_s: float, *, start: bool = False) -> float:
+        """The wall time of stream second ``stream_s``. A second exactly on a re-anchor is
+        the END of the audio before the gap, or with ``start`` the START of the audio after
+        it; the earlier reading errs toward stale, never toward fresh."""
+        eps = 1e-6
+        for from_s, w0 in reversed(self._anchors):
+            if (stream_s >= from_s - eps) if start else (stream_s > from_s + eps):
+                return w0 + stream_s
+        return self._anchors[0][1] + stream_s
+
+    def arrived(self, end_s: float, arrived_t: float, start_s: Optional[float] = None) -> Optional[dict]:
+        """The audio of a frame ending at stream second ``end_s`` arrived at wall time
+        ``arrived_t``; the frame began at ``start_s`` (default ``end_s``). Returns the gap
+        when it re-anchored, as ``{"gap_s", "at", "total_gap_s"}``, else None."""
+        start_s = end_s if start_s is None else start_s
+        drift = arrived_t - self.wall(end_s)
+        if self._first:
+            self._first = False
+            self._anchors = [(float("-inf"), arrived_t - end_s)]
+            return None
+        if abs(drift) <= self.bound_s:
+            return None
+        self._anchors.append((start_s, arrived_t - end_s))
+        self._prune(end_s)
+        self.total_gap_s += drift
+        self.gaps += 1
+        return {GAP_S: round(drift, 3), "at": round(start_s, 3), "total_gap_s": round(self.total_gap_s, 3)}
+
+    def _prune(self, now_s: float) -> None:
+        """Drop anchors no record can still need: all but the newest one that began
+        before ``now_s - keep_s``."""
+        cut = now_s - self.keep_s
+        k = 0
+        while k + 1 < len(self._anchors) and self._anchors[k + 1][0] <= cut:
+            k += 1
+        if k:
+            self._anchors = self._anchors[k:]

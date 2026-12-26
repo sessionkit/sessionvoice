@@ -19,11 +19,6 @@ from datetime import datetime
 
 ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
 ap.add_argument("--timeout", type=float, default=0, help="give up after S seconds (0 = never)")
-ap.add_argument("--linger", type=float, default=0, metavar="S",
-                help="give up after S seconds in which the user said nothing (0 = off): the clock restarts "
-                     "on every line of the user's that passes the echo and speaker gates, so a turn longer "
-                     "than S still finishes and fires (a turn can run for more than a "
-                     "minute)")
 ap.add_argument("--poll", type=float, default=0.1)
 ap.add_argument("--source", default="mic", help="whose words: mic, call, or a list (mic,call); a Delta call's words are source call")
 ap.add_argument("--kind", default="partial", choices=["partial", "turn"],
@@ -134,7 +129,6 @@ def fire(rec, rule):
 base = voice_state_dir()
 logdir = os.path.join(base, "logs", "conversations")
 start = time.time()
-heard_at = 0.0  # when the user's last line passed the gates (--linger)
 offsets = {}  # path -> bytes already read
 
 
@@ -423,8 +417,6 @@ while True:
                 ok, rec["speaker"] = speaker_ok(rec)
                 if not ok:
                     continue  # not a person this waiter listens to: not the user's turn, not a wake
-            if kind in ("partial", "turn") and mic and text.strip():
-                heard_at = time.time()  # the user is speaking: --linger starts over
             if kind == "said" and rec.get("cut"):
                 for name, rk, _, agent in rules:
                     if rk == "cut" and (agent is None or rec.get("agent") == agent):
@@ -482,10 +474,5 @@ while True:
         save()
     if a.timeout and time.time() - start > a.timeout:
         print(json.dumps({"timeout": True, "waited_s": round(time.time() - start, 2)}))
-        sys.exit(124)
-    if a.linger and time.time() - max(start, heard_at) > a.linger:
-        save()
-        print(json.dumps({"timeout": True, "linger": True, "waited_s": round(time.time() - start, 2),
-                          "quiet_s": round(time.time() - max(start, heard_at), 2)}))
         sys.exit(124)
     time.sleep(a.poll)

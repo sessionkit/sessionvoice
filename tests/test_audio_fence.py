@@ -45,7 +45,12 @@ def installed(tmp_path) -> tuple[Path, Path]:
 
 def test_the_fence_is_on_for_every_test():
     assert audio_fence.on()
-    assert type(sys.meta_path[0]).__name__ == "Fence"
+    # The fence goes in first, but in an xdist worker pytest's assert rewriter is put ahead
+    # of it. That one finds test modules and modules registered for rewriting, never
+    # sounddevice; no other finder may come before the fence.
+    names = [type(f).__name__ for f in sys.meta_path]
+    assert "Fence" in names
+    assert set(names[:names.index("Fence")]) <= {"AssertionRewritingHook"}, names
     assert subprocess.Popen.__init__.audio_fence
     assert os.environ["PYTHONPATH"].split(os.pathsep)[0] == audio_fence.FENCE_DIR
     assert os.path.isfile(os.environ[audio_fence.LOG_ENV])

@@ -8,5 +8,10 @@ import PackageDescription
 let package = Package(
   name: "apple-speech",
   platforms: [.macOS("27.0")],
-  targets: [.executableTarget(name: "apple-speech", swiftSettings: [.swiftLanguageMode(.v5)])]
+  targets: [
+    .executableTarget(name: "apple-speech", swiftSettings: [.swiftLanguageMode(.v5)]),
+    // audiodev: CoreAudio devices listed, and the multi-output route `mouth record` tapes
+    // (design mouth-record v2)
+    .executableTarget(name: "audiodev", swiftSettings: [.swiftLanguageMode(.v5)]),
+  ]
 )

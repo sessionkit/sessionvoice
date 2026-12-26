@@ -117,8 +117,11 @@ def _make(rig, *args, extra=None, drop=()):
     for k in ("SESSIONKIT_DIR", "PYPI_README", "PUBLIC_REMOTE", "UV_PUBLISH_TOKEN",
               "PYPI_TOKEN_PASS_PATH", "STUB_KIT", "STUB_TAG_CHECK_FAIL", *drop):
         env.pop(k, None)
+    tmp = rig["base"] / "tmp"                   # the Makefile's mktemp: not the user's temp dir,
+    tmp.mkdir(exist_ok=True)                    # which the worker fence refuses
     env.update(UV_OFFLINE="1", UV_NO_BUILD_ISOLATION="1", UV_PYTHON=sys.executable,
-               UV_CACHE_DIR=str(rig["base"] / "uv-cache"), STUB_LOG=str(rig["base"] / "stub.log"))
+               UV_CACHE_DIR=str(rig["base"] / "uv-cache"), STUB_LOG=str(rig["base"] / "stub.log"),
+               TMPDIR=str(tmp))
     env.update(extra or {})
     return subprocess.run(["make", "-s", "-f", str(MAKEFILE), *args], cwd=rig["clone"],
                           env=env, capture_output=True, text=True, timeout=600)

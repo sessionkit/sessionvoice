@@ -103,7 +103,7 @@ def test_the_health_line_quotes_the_states_status_prints():
 
     section = _section(README, "Logs")
     for state in (services._state(None, "no.such.label"), services._state("-", "x"),
-                  services._state("N", "x")):
+                  services._state("N", "x"), services.NOT_LOADED):
         assert f"`{state}`" in section, state
 
 

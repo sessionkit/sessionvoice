@@ -10,26 +10,30 @@ import json
 import os
 import socket
 import struct
-import tempfile
 import threading
 import time
 
 import numpy as np
 import pytest
+from tests._shorttmp import short_tmp
 
+import mouth
 from mouth import output, player
 
 from test_mouth import box, lines, run_player, say  # noqa: F401 - fixtures
 
 
 class FakeBot:
-    def __init__(self, calls, agent="ivy", listen=True, probe_delay=0.0, header_delay=0.0):
-        self.dir = tempfile.mkdtemp(prefix="mc-", dir="/tmp")   # AF_UNIX paths are short
+    def __init__(self, calls, agent="ivy", listen=True, probe_delay=0.0, header_delay=0.0,
+                 stall_s=0.0, ends=False):
+        self.dir = short_tmp("mc-")   # AF_UNIX paths are short
         self.path = os.path.join(self.dir, "call-mouth.sock")
         self.calls, self.agent = list(calls), agent
         self.lines: list[dict] = []
         self.probes = 0
         self.probe_delay, self.header_delay = probe_delay, header_delay
+        self.stall_s, self.ends = stall_s, ends  # after a line's first frame: read nothing
+        self.stalled = threading.Event()         # this long, then read on, or end the call
         self.closed = threading.Event()          # ends a delay early at teardown
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.srv.bind(self.path)
@@ -80,6 +84,10 @@ class FakeBot:
                 a = np.frombuffer(payload, dtype="<i2")
                 line["samples"] += len(a)
                 line["pcm"].append(a)
+                if self.stall_s and not self.stalled.is_set():
+                    self.stalled.set()
+                    if self.closed.wait(self.stall_s) or self.ends:
+                        break
             else:
                 line["ended"] = {b"D": "done", b"C": "cut"}[kind]
                 break
@@ -111,13 +119,13 @@ def bots(monkeypatch):
 
 def test_no_bot_no_call(monkeypatch):
     monkeypatch.setenv("MOUTH_CALL_SOCKS", "/tmp/nope-nothing-here.sock")
-    with pytest.raises(output.DeviceAbsent, match="no call is live; live calls: none"):
+    with pytest.raises(output.DeviceAbsent, match="no call is open; open calls: none"):
         output.open_output("call", 24000)
 
 
 def test_the_wrong_call_names_the_live_ones(bots):
     bots([5531])
-    with pytest.raises(output.DeviceAbsent, match=r"call 77 is not live; live calls: call:5531 \(ivy\)"):
+    with pytest.raises(output.DeviceAbsent, match=r"call 77 is not open; open calls: call:5531 \(ivy\)"):
         output.open_output("call:77", 24000)
 
 
@@ -201,7 +209,7 @@ def test_the_player_refuses_a_call_that_is_not_live(box, bots):  # noqa: F811
     say("Hello?", device="call:9")
     run_player(box.d).join(10)
     said = [r for r in lines(box.logs) if r["kind"] == "said"]
-    assert said[0]["reason"] == "device-absent" and "call 9 is not live" in said[0]["detail"]
+    assert said[0]["reason"] == "device-absent" and "call 9 is not open" in said[0]["detail"]
 
 
 # -- EARS-156: a slow bot is not an absent one -------------------------------
@@ -243,7 +251,7 @@ def test_a_truly_absent_call_is_refused_the_same_way_and_quickly(bots, fast_boun
     with pytest.raises(output.DeviceAbsent) as e:
         output.open_output("call:77", 24000)
     assert time.monotonic() - t0 < 1.0
-    assert str(e.value) == "call 77 is not live; live calls: call:5531 (ivy)"
+    assert str(e.value) == "call 77 is not open; open calls: call:5531 (ivy)"
     assert bot.probes == 2                         # one extra round of prompt probes, no more
 
 
@@ -253,5 +261,59 @@ def test_a_bot_that_never_answers_is_named_not_called_absent(box, bots, fast_bou
     run_player(box.d).join(10)
     said = [r for r in lines(box.logs) if r["kind"] == "said"]
     assert said[0]["reason"] == "device-absent"
-    assert said[0]["detail"] == ("call 62216 is not live; live calls: none; "
+    assert said[0]["detail"] == ("call 62216 is not open; open calls: none; "
                                  f"no answer in 0.6s from {bot.path}")
+
+
+# -- a stalled call is not an ended one --------------------------------------
+#
+# On a busy host the bot read nothing for over a second, four times in one call,
+# and each time the line was given up as lost with the call still up. A send now
+# waits CALL_SLOW_S for the bot; a call that ends still fails at once.
+
+def test_a_bot_that_stalls_over_a_second_still_gets_the_line_whole_and_once(box, bots):  # noqa: F811
+    bot = bots([5531], stall_s=1.3)
+    text = "One line, said whole, with a pause in it where the bot was busy."
+    item = say(text, device="call:5531")
+    run_player(box.d).join(15)
+    said = [r for r in lines(box.logs) if r["kind"] == "said"]
+    assert bot.stalled.is_set()
+    assert [(r["utt"], r["reason"], r["cut"]) for r in said] == [(item["utt"], "done", False)]
+    assert len(bot.lines) == 1 and bot.lines[0]["ended"] == "done"
+    assert abs(bot.lines[0]["samples"] - said[0]["dur_s"] * 48000) <= 50   # every sample, no repeat
+
+
+def test_a_stall_past_the_bound_is_a_lost_line(bots, fast_bounds):
+    bots([5531], stall_s=30)
+    out = output.open_output("call:5531", 48000)
+    t0 = time.monotonic()
+    with pytest.raises(output.DeviceLost, match="call:5531 took no audio for 0.6s"):
+        for _ in range(100):
+            out.write(np.zeros(2400, dtype=np.float32))
+    assert 0.6 <= time.monotonic() - t0 < 2.0
+
+
+def test_a_call_that_ends_in_a_stall_is_lost_at_once_not_waited_for(bots, monkeypatch):
+    monkeypatch.setattr(output, "CALL_SLOW_S", 20.0)
+    bots([5531], stall_s=0.3, ends=True)
+    out = output.open_output("call:5531", 48000)
+    t0 = time.monotonic()
+    with pytest.raises(output.DeviceLost, match="ended mid-line"):
+        for _ in range(100):
+            out.write(np.zeros(2400, dtype=np.float32))
+    assert time.monotonic() - t0 < 3.0
+
+
+def test_a_stop_cuts_a_stalled_line_without_waiting_for_the_call(box, bots, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(output, "CALL_SLOW_S", 20.0)
+    bot = bots([5531], stall_s=30)
+    say("A line long enough to be stopped while the call takes nothing at all.", device="call:5531")
+    t = run_player(box.d)
+    assert bot.stalled.wait(10)
+    time.sleep(0.5)                               # the socket is full: the player waits in write
+    t0 = time.monotonic()
+    mouth.stop()
+    t.join(10)
+    assert time.monotonic() - t0 < 5.0
+    said = [r for r in lines(box.logs) if r["kind"] == "said"]
+    assert [r["reason"] for r in said] == ["stop"]

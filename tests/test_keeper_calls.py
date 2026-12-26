@@ -19,7 +19,8 @@ KEEPER = ROOT / "keeper" / "ears-keeper.sh"
 
 def _calls_block() -> str:
     s = KEEPER.read_text()
-    return s[s.index("# --- calls:"):s.index("# --- end calls ---")]
+    return (s[s.index("CAPTURE_PAT="):s.index("capture_pid() {")]      # the process list other_call_ears reads
+            + s[s.index("# --- calls:"):s.index("# --- end calls ---")])
 
 
 def _bash(script: str, env: dict, timeout=30) -> str:
@@ -84,6 +85,7 @@ def test_off_with_ears_calls_0(env):
     assert "PID []" in _bash('calls_up; echo "PID [$calls_pid]"', dict(env, EARS_CALLS="0"))
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_stands_aside_for_another_jobs_call_ears(env):
     other = subprocess.Popen([sys.executable, env["EARS_CALL_EARS"]], env=dict(os.environ, FAKE_LIFE="30"))
     try:
@@ -98,6 +100,7 @@ def test_stands_aside_for_another_jobs_call_ears(env):
         _kill_all(env["_tag"])
 
 
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_default_pattern_is_a_python_running_call_ears_only(tmp_path):
     """Not a capture (`--session call-ears-5`), not a pager on the file."""
     tag = f"earstest{uuid.uuid4().hex[:8]}"
@@ -137,6 +140,13 @@ def test_captured_names_the_calls_that_have_an_ear(monkeypatch):
     ])
     monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, ps, ""))
     assert m.captured() == {54681, 7}
+    # one that only quotes the line is no ear: its call would be left with none
+    ear = ps.splitlines()[0]
+    ps = "\n".join([f"/bin/zsh -c {ear}", f"ssh h5 {ear}", f"claude why does {ear} die", f"/usr/bin/python3 /x/t.py {ear}"])
+    assert m.captured() == set()
+    m.PY = "/Users/a b/x+y/.venv/bin/python"        # its own python, wherever that is
+    ps = ear.replace("/x/.venv/bin/python", m.PY)
+    assert m.captured() == {54681}
 
 
 def test_call_ears_dir_follows_the_keeper(monkeypatch, tmp_path):

@@ -149,6 +149,7 @@ def test_an_empty_value_is_unset_and_says_nothing_more(stubs, tmp_path, value):
 
 
 @pytest.mark.skipif(not shutil.which("ps"), reason="no ps on this host")
+@pytest.mark.needs_host     # the process table: the worker fence runs no ps
 def test_the_running_processs_command_line_names_the_server(stubs, tmp_path):
     """What speech.port_holder reads: `ps -o command= -p PID`."""
     p = subprocess.Popen([sys.executable, "-c", services.SPEECH_LAUNCH, "--port", "8890", "--wait"],
